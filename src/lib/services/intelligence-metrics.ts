@@ -1,5 +1,6 @@
-import { getGeminiConfiguration } from "@/lib/ai/gemini-service";
-import { DEFAULT_USER_ID } from "@/lib/db/seed";
+import { getGeminiConfiguration, getLastAIState } from "@/lib/ai/gemini-service";
+import { PUBLIC_JOB_PORTALS } from "@/lib/db/catalog";
+import { DEMO_USER_ID } from "@/lib/db/seed";
 import { getSupabaseConfig } from "@/lib/supabase/config";
 import type {
   CareerOSDatabase,
@@ -59,27 +60,41 @@ export function computeOpportunityMatch(
   targetRole: string,
   oppId: string,
   requiredSkills: string[],
+  userId: string,
   existing?: OpportunityMatchRecord
 ): OpportunityMatchRecord {
-  const skillMap = new Map(skills.map((s) => [s.name.toLowerCase(), s.proficiency]));
-  const scores = requiredSkills.map((req) => skillMap.get(req.toLowerCase()) ?? 35);
-  const avg = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 60;
-  const projectBonus = Math.min(12, projectsCount * 4);
-  const matchScore = Math.min(98, Math.max(46, Math.round(avg + projectBonus)));
-  const eligibilityStatus: OpportunityMatchRecord["eligibilityStatus"] =
-    matchScore >= 72 ? "eligible" : matchScore >= 58 ? "stretch" : "needs_prep";
+  if (skills.length === 0) {
+    return {
+      id: existing?.id ?? crypto.randomUUID(),
+      userId,
+      opportunityId: oppId,
+      matchScore: 0,
+      eligibilityStatus: "needs_prep",
+      matchReason: "Complete onboarding skill assessment to calculate requirement match.",
+      bookmarkStatus: existing?.bookmarkStatus ?? "recommended",
+      updatedAt: existing?.updatedAt ?? "2026-12-03T14:00:00.000Z",
+    };
+  }
 
-  const strongestMatched = requiredSkills.find((r) => (skillMap.get(r.toLowerCase()) ?? 0) >= 60);
+  const skillMap = new Map(skills.map((s) => [s.name.toLowerCase(), s.proficiency]));
+  const scores = requiredSkills.map((req) => skillMap.get(req.toLowerCase()) ?? 0);
+  const avg = scores.length > 0 ? scores.reduce((a, b) => a + b, 0) / scores.length : 0;
+  const projectBonus = Math.min(10, projectsCount * 4);
+  const matchScore = Math.min(100, Math.max(0, Math.round(avg + projectBonus)));
+  const eligibilityStatus: OpportunityMatchRecord["eligibilityStatus"] =
+    matchScore >= 70 ? "eligible" : matchScore >= 45 ? "stretch" : "needs_prep";
+
+  const strongestMatched = requiredSkills.find((r) => (skillMap.get(r.toLowerCase()) ?? 0) >= 55);
 
   return {
-    id: existing?.id ?? `om_${oppId}`,
-    userId: existing?.userId ?? DEFAULT_USER_ID,
+    id: existing?.id ?? crypto.randomUUID(),
+    userId,
     opportunityId: oppId,
     matchScore,
     eligibilityStatus,
     matchReason: strongestMatched
-      ? `Strong ${strongestMatched} baseline (${matchScore}% match for ${targetRole} path).`
-      : `Good stretch build to strengthen ${requiredSkills.slice(0, 2).join(" & ")} for ${targetRole}.`,
+      ? `Matches ${strongestMatched} requirement (${matchScore}% alignment for ${targetRole || "your profile"}).`
+      : `Builds required ${requiredSkills.slice(0, 2).join(" & ")} experience.`,
     bookmarkStatus: existing?.bookmarkStatus ?? "recommended",
     updatedAt: existing?.updatedAt ?? "2026-12-03T14:00:00.000Z",
   };
@@ -90,6 +105,15 @@ export function computeJobMatch(
   completedProjectsCount: number,
   listing: JobListingRecord
 ) {
+  if (skills.length === 0) {
+    return {
+      matchScore: 0,
+      eligibilityFit: "Complete onboarding skill calibration to evaluate role readiness.",
+      matchedSkills: [],
+      missingSkills: listing.requiredSkills,
+    };
+  }
+
   const skillMap = new Map(skills.map((s) => [s.name.toLowerCase(), s]));
   const matchedSkills: string[] = [];
   const missingSkills: string[] = [];
@@ -102,7 +126,7 @@ export function computeJobMatch(
       sum += found.proficiency;
     } else {
       missingSkills.push(req);
-      sum += found?.proficiency ?? 32;
+      sum += found?.proficiency ?? 0;
     }
   }
 
@@ -113,14 +137,14 @@ export function computeJobMatch(
     }
   }
 
-  const base = listing.requiredSkills.length > 0 ? sum / listing.requiredSkills.length : 62;
-  const projectLift = Math.min(14, completedProjectsCount * 6);
-  const matchScore = Math.min(97, Math.max(42, Math.round(base + projectLift)));
+  const base = listing.requiredSkills.length > 0 ? sum / listing.requiredSkills.length : 0;
+  const projectLift = Math.min(12, completedProjectsCount * 5);
+  const matchScore = Math.min(100, Math.max(0, Math.round(base + projectLift)));
 
   const eligibilityFit =
     missingSkills.length === 0
-      ? "Strong Match · All required core competencies verified."
-      : `Eligible (${matchedSkills.length} core matched) · Close ${missingSkills.join(", ")} for higher signal.`;
+      ? "Strong Fit · Required competencies meet role threshold."
+      : `${matchedSkills.length} requirement(s) met · Missing/gap: ${missingSkills.join(", ")}.`;
 
   return {
     matchScore,
@@ -142,31 +166,31 @@ function computeNextBestAction(
   if (!onboardingCompleted) {
     return {
       title: "Complete Student Onboarding",
-      description: "Set your education, interests, and baseline skills to unlock CareerOS intelligence.",
+      description: "Set your education, interests, and real baseline skills in Discover.",
       module: "Discover",
       href: "/discover",
       priority: "critical",
-      reason: "Onboarding calibrates your career matches, skill gaps, and 90-day roadmap.",
+      reason: "Onboarding is required before CareerOS can assess skill gaps or build your roadmap.",
     };
   }
   if (!hasGoal) {
     return {
       title: "Select Target Career Path",
-      description: "Compare AI-assessed career trajectories and lock your primary goal.",
+      description: "Compare AI-assessed paths and choose your primary target role.",
       module: "Discover",
       href: "/discover",
       priority: "critical",
-      reason: "Every roadmap, skill target, and job match calibrates around your active career goal.",
+      reason: "Your target role defines skill benchmarks, roadmap milestones, and resume positioning.",
     };
   }
   if (!hasRoadmap) {
     return {
       title: "Generate 90-Day Roadmap",
-      description: "Create a phased 30/60/90-day execution plan from your skill baseline.",
+      description: "Generate a 30/60/90-day roadmap grounded in your current skill gaps.",
       module: "My Roadmap",
       href: "/roadmap",
       priority: "high",
-      reason: "Structured weekly milestones keep learning and building aligned.",
+      reason: "Phased weekly milestones structure your learning and build schedule.",
     };
   }
 
@@ -175,55 +199,57 @@ function computeNextBestAction(
   if (activeProject && nextProjMilestone) {
     return {
       title: `Complete "${nextProjMilestone.title}"`,
-      description: `Finish the active milestone on ${activeProject.title} to verify demonstrated skills.`,
+      description: `Finish the active milestone on ${activeProject.title} to verify linked skills.`,
       module: "Build & Showcase",
       href: "/build",
-      priority: "critical",
-      reason: `Completing this project automatically boosts ${activeProject.skills.map((s) => s.skillName).slice(0, 2).join(" & ")}, updates your resume, and unlocks roadmap progress.`,
+      priority: "high",
+      reason: `Shipping this project milestone verifies practical proof for ${
+        activeProject.skills.map((s) => s.skillName).slice(0, 2).join(" & ") || "your target role"
+      }.`,
     };
   }
 
   const topGap = skills.filter((s) => s.gap > 0).sort((a, b) => b.gap - a.gap)[0];
-  if (topGap && topGap.gap >= 18) {
+  if (topGap && topGap.gap >= 20) {
     return {
       title: `Close ${topGap.name} Gap (-${topGap.gap} pts)`,
-      description: `Complete a targeted mission or build proof to raise ${topGap.name} toward ${topGap.targetProficiency}%.`,
+      description: `Complete a learning mission or project targeting ${topGap.name}.`,
       module: "Learn & Upskill",
       href: "/learn",
       priority: "high",
-      reason: `${topGap.name} is currently your widest gap against target role benchmarks.`,
+      reason: `${topGap.name} (${topGap.proficiency}%/${topGap.targetProficiency}%) is currently your widest gap.`,
     };
   }
 
   if (!hasResume) {
     return {
       title: "Generate ATS Resume & Pitch",
-      description: "Synthesize your skills and projects into an ATS-calibrated resume.",
+      description: "Build a structured resume reflecting your real skills and projects.",
       module: "Professional Identity",
       href: "/identity",
       priority: "high",
-      reason: "Recruiter-ready proof unlocks higher confidence when applying to internships.",
+      reason: "A calibrated resume lets you evaluate readiness against real job descriptions.",
     };
   }
 
   if (applicationsCount === 0) {
     return {
-      title: "Track Top Matched Internship",
-      description: "Review eligibility fit and initiate your first tailored application.",
+      title: "Analyze & Track a Real Job Posting",
+      description: "Paste a real internship/job description in Internships & Jobs to check fit.",
       module: "Internships & Jobs",
       href: "/jobs",
       priority: "medium",
-      reason: "Your skills and projects meet baseline readiness for initial applications.",
+      reason: "Benchmark your real profile against active external roles.",
     };
   }
 
   return {
-    title: "Drill AI Technical & System Interviews",
-    description: "Generate role-specific interview questions grounded in your verified projects.",
+    title: "Practice Tailored Technical Interviews",
+    description: "Run an AI interview prep session grounded in your real projects.",
     module: "Internships & Jobs",
     href: "/jobs",
     priority: "medium",
-    reason: "Readiness is strong across modules — shift momentum toward interview execution.",
+    reason: "Strengthen interview execution for your tracked applications.",
   };
 }
 
@@ -241,7 +267,7 @@ export function recomputeIntelligenceInMemory(
     db.career_goals.find((g) => g.userId === userId && g.status === "active") ??
     null;
 
-  // Align student skill targets with active career path
+  // Align student skill targets with active career path (unassessed skills start at 0, never inflated!)
   if (activeGoal?.careerPathId) {
     const path = db.career_paths.find((cp) => cp.id === activeGoal.careerPathId);
     if (path) {
@@ -256,12 +282,12 @@ export function recomputeIntelligenceInMemory(
           existing.updatedAt = now;
         } else {
           db.student_skills.push({
-            id: `ss_${skillMeta.slug}_${Date.now()}`,
+            id: crypto.randomUUID(),
             userId,
             skillId: skillMeta.id,
-            proficiency: 32,
+            proficiency: 0,
             targetProficiency: req.targetProficiency,
-            confidenceSource: "ai_calibrated",
+            confidenceSource: "self_assessed",
             evidenceCount: 0,
             lastVerifiedAt: null,
             createdAt: now,
@@ -285,7 +311,6 @@ export function recomputeIntelligenceInMemory(
 
   let roadmapCompletionPct = 0;
   if (activeRoadmap && milestones.length > 0) {
-    // Unlock next locked milestone if all earlier milestones in lower order are completed or active >= 2
     let completedCount = 0;
     for (let i = 0; i < milestones.length; i++) {
       const m = milestones[i];
@@ -319,7 +344,7 @@ export function recomputeIntelligenceInMemory(
     activeRoadmap.updatedAt = now;
   }
 
-  // Hydrate projects for scoring
+  // Hydrate projects
   const userProjects = db.projects.filter((p) => p.userId === userId);
   const completedProjects = userProjects.filter(
     (p) => p.status === "completed" || p.status === "showcased"
@@ -336,29 +361,32 @@ export function recomputeIntelligenceInMemory(
       })),
   }));
 
-  // Refresh opportunity matches
-  const targetRole = activeGoal?.targetRole ?? "AI Engineer";
-  db.opportunities.forEach((opp) => {
-    const existing = db.opportunity_matches.find(
-      (m) => m.userId === userId && m.opportunityId === opp.id
-    );
-    const computed = computeOpportunityMatch(
-      skills,
-      completedProjects.length,
-      targetRole,
-      opp.id,
-      opp.requiredSkills,
-      existing
-    );
-    if (existing) {
-      existing.matchScore = computed.matchScore;
-      existing.eligibilityStatus = computed.eligibilityStatus;
-      existing.matchReason = computed.matchReason;
-      existing.updatedAt = now;
-    } else {
-      db.opportunity_matches.push({ ...computed, userId });
-    }
-  });
+  // Refresh opportunity matches (only persist once user has onboarded or already has matches)
+  const targetRole = activeGoal?.targetRole ?? "";
+  if (profile?.onboardingCompleted || db.opportunity_matches.length > 0) {
+    db.opportunities.forEach((opp) => {
+      const existing = db.opportunity_matches.find(
+        (m) => m.userId === userId && m.opportunityId === opp.id
+      );
+      const computed = computeOpportunityMatch(
+        skills,
+        completedProjects.length,
+        targetRole,
+        opp.id,
+        opp.requiredSkills,
+        userId,
+        existing
+      );
+      if (existing) {
+        existing.matchScore = computed.matchScore;
+        existing.eligibilityStatus = computed.eligibilityStatus;
+        existing.matchReason = computed.matchReason;
+        existing.updatedAt = now;
+      } else {
+        db.opportunity_matches.push({ ...computed, userId, updatedAt: now });
+      }
+    });
+  }
 
   // Refresh tracked job applications
   for (const app of db.job_applications.filter((a) => a.userId === userId)) {
@@ -371,7 +399,7 @@ export function recomputeIntelligenceInMemory(
     app.updatedAt = now;
   }
 
-  // Compute sub-metrics
+  // Honest zero-floor sub-metrics
   const skillCoveragePct =
     skills.length > 0
       ? Math.round(
@@ -380,46 +408,45 @@ export function recomputeIntelligenceInMemory(
             0
           ) / skills.length
         )
-      : 35;
+      : 0;
 
   const learningDone = db.learning_progress.filter(
     (lp) => lp.userId === userId && lp.status === "completed"
   ).length;
-  const portfolioStrengthPct = Math.min(
-    100,
-    completedProjects.length * 32 +
-      userProjects.filter((p) => p.status === "in_progress").length * 14 +
-      Math.min(16, learningDone * 6)
-  );
+  const portfolioStrengthPct =
+    userProjects.length === 0 && learningDone === 0
+      ? 0
+      : Math.min(
+          100,
+          completedProjects.length * 35 +
+            userProjects.filter((p) => p.status === "in_progress").length * 15 +
+            Math.min(15, learningDone * 5)
+        );
 
   const latestResume = db.resumes
     .filter((r) => r.userId === userId)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-  const identityStrengthPct = latestResume
-    ? latestResume.atsScore
-    : profile?.onboardingCompleted
-    ? 38
-    : 20;
+  const identityStrengthPct = latestResume ? latestResume.atsScore : 0;
 
   const savedOrAppliedOpps = db.opportunity_matches.filter(
     (om) => om.userId === userId && om.bookmarkStatus !== "recommended"
   ).length;
   const userApps = db.job_applications.filter((ja) => ja.userId === userId);
   const interviewCount = db.interview_sessions.filter((i) => i.userId === userId).length;
-  const opportunityMomentumPct = Math.min(
-    100,
-    25 + savedOrAppliedOpps * 14 + userApps.length * 16 + interviewCount * 15
-  );
+  const opportunityMomentumPct =
+    savedOrAppliedOpps === 0 && userApps.length === 0 && interviewCount === 0
+      ? 0
+      : Math.min(100, savedOrAppliedOpps * 20 + userApps.length * 25 + interviewCount * 20);
 
   const overallReadinessScore = Math.min(
-    99,
+    100,
     Math.max(
-      18,
+      0,
       Math.round(
-        skillCoveragePct * 0.34 +
+        skillCoveragePct * 0.35 +
           roadmapCompletionPct * 0.22 +
-          portfolioStrengthPct * 0.22 +
-          identityStrengthPct * 0.14 +
+          portfolioStrengthPct * 0.23 +
+          identityStrengthPct * 0.12 +
           opportunityMomentumPct * 0.08
       )
     )
@@ -437,7 +464,7 @@ export function recomputeIntelligenceInMemory(
 
   let progress = db.career_progress.find((cp) => cp.userId === userId);
   const newEvent = {
-    id: `evt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    id: crypto.randomUUID(),
     timestamp: now,
     trigger,
     summary,
@@ -446,7 +473,7 @@ export function recomputeIntelligenceInMemory(
 
   if (!progress) {
     progress = {
-      id: `cp_${Date.now()}`,
+      id: crypto.randomUUID(),
       userId,
       overallReadinessScore,
       skillCoveragePct,
@@ -476,7 +503,8 @@ export function recomputeIntelligenceInMemory(
 
 export function buildWorkspaceSnapshot(
   db: CareerOSDatabase,
-  userId: string = DEFAULT_USER_ID
+  userId: string,
+  accessMode: "live" | "demo" = userId === DEMO_USER_ID ? "demo" : "live"
 ): CareerOSWorkspaceSnapshot {
   const user = db.users.find((u) => u.id === userId) ?? db.users[0];
   const profile = db.student_profiles.find((p) => p.userId === user.id) ?? db.student_profiles[0];
@@ -528,7 +556,7 @@ export function buildWorkspaceSnapshot(
   const completedProjectsCount = projects.filter(
     (p) => p.status === "completed" || p.status === "showcased"
   ).length;
-  const targetRole = activeGoal?.targetRole ?? "AI Engineer";
+  const targetRole = activeGoal?.targetRole ?? "";
 
   const opportunities: HydratedOpportunity[] = db.opportunities
     .map((opp) => {
@@ -537,7 +565,14 @@ export function buildWorkspaceSnapshot(
       );
       const match =
         existing ??
-        computeOpportunityMatch(skills, completedProjectsCount, targetRole, opp.id, opp.requiredSkills);
+        computeOpportunityMatch(
+          skills,
+          completedProjectsCount,
+          targetRole,
+          opp.id,
+          opp.requiredSkills,
+          user.id
+        );
       return { ...opp, match };
     })
     .sort((a, b) => b.match.matchScore - a.match.matchScore);
@@ -572,7 +607,7 @@ export function buildWorkspaceSnapshot(
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   const conversation = db.ai_conversations.find((c) => c.userId === user.id) ?? {
-    id: "conv_default",
+    id: crypto.randomUUID(),
     userId: user.id,
     title: "CareerOS Intelligence Thread",
     messages: [],
@@ -589,8 +624,8 @@ export function buildWorkspaceSnapshot(
     recomputeIntelligenceInMemory(
       db,
       user.id,
-      "Snapshot Hydrated",
-      "Calculated readiness metrics across modules.",
+      "Workspace Initialized",
+      "Awaiting onboarding & student activity.",
       ["Overview"]
     );
 
@@ -601,27 +636,29 @@ export function buildWorkspaceSnapshot(
       module: "Discover",
       href: "/discover",
       completed: profile.onboardingCompleted,
-      detail: `${profile.displayName} · ${profile.degreeProgram}`,
+      detail: profile.onboardingCompleted
+        ? `${profile.displayName} · ${profile.degreeProgram}`
+        : "Not completed yet",
     },
     {
       step: 2,
-      title: "Interests & Skills Assessment",
+      title: "Skills Assessed",
       module: "Discover",
       href: "/discover",
-      completed: profile.onboardingCompleted && skills.length >= 3,
-      detail: `${skills.length} calibrated competencies`,
+      completed: profile.onboardingCompleted && skills.some((s) => s.proficiency > 0),
+      detail: `${skills.filter((s) => s.proficiency > 0).length} rated competencies`,
     },
     {
       step: 3,
-      title: "AI Engineering Recommended",
+      title: "Career Path Recommended",
       module: "Discover",
       href: "/discover",
       completed: Boolean(activeGoal),
-      detail: activeGoal ? `${activeGoal.targetRole} (${activeGoal.fitScore}% fit)` : "Pending assessment",
+      detail: activeGoal ? `${activeGoal.targetRole} (${activeGoal.fitScore}% fit)` : "None selected",
     },
     {
       step: 4,
-      title: "Career Path Selected",
+      title: "Career Goal Locked",
       module: "Discover",
       href: "/discover",
       completed: Boolean(activeGoal),
@@ -629,23 +666,23 @@ export function buildWorkspaceSnapshot(
     },
     {
       step: 5,
-      title: "90-Day Roadmap Generated",
+      title: "Roadmap Generated",
       module: "My Roadmap",
       href: "/roadmap",
       completed: Boolean(roadmap && milestones.length > 0),
-      detail: roadmap ? `${milestones.length} milestones (${roadmap.completionPct}% complete)` : "Not generated",
+      detail: roadmap ? `${milestones.length} milestones (${roadmap.completionPct}%)` : "None",
     },
     {
       step: 6,
-      title: "Skill Gaps Identified",
+      title: "Skill Gaps & Missions",
       module: "Learn & Upskill",
       href: "/learn",
-      completed: skills.some((s) => s.gap > 0) && learningMissions.length > 0,
-      detail: `${skills.filter((s) => s.gap > 0).length} active gaps tracked`,
+      completed: learningMissions.length > 0,
+      detail: `${skills.filter((s) => s.gap > 0).length} gaps · ${learningMissions.length} missions`,
     },
     {
       step: 7,
-      title: "Practical ML Project Active",
+      title: "Practical Project Active",
       module: "Build & Showcase",
       href: "/build",
       completed: projects.length > 0,
@@ -653,15 +690,15 @@ export function buildWorkspaceSnapshot(
     },
     {
       step: 8,
-      title: "Competitions & Hackathons Matched",
+      title: "Opportunities Matched",
       module: "Opportunities",
       href: "/opportunities",
-      completed: opportunities.length > 0,
-      detail: `${opportunities[0]?.match.matchScore ?? 0}% top match`,
+      completed: opportunities.some((o) => o.match.matchScore > 0),
+      detail: `${opportunities[0]?.match.matchScore ?? 0}% top alignment`,
     },
     {
       step: 9,
-      title: "ATS Resume & Identity Built",
+      title: "ATS Resume Generated",
       module: "Professional Identity",
       href: "/identity",
       completed: Boolean(resume),
@@ -669,46 +706,46 @@ export function buildWorkspaceSnapshot(
     },
     {
       step: 10,
-      title: "Internships & Jobs Matched",
+      title: "Jobs & JD Analysis",
       module: "Internships & Jobs",
       href: "/jobs",
-      completed: jobs.length > 0,
-      detail: `${jobs[0]?.matchScore ?? 0}% top role fit`,
+      completed: db.job_applications.length > 0 || interviewSessions.length > 0,
+      detail: `${db.job_applications.length} tracked · ${interviewSessions.length} interview preps`,
     },
     {
       step: 11,
-      title: "AI Career Agent Conversation",
+      title: "AI Career Agent Active",
       module: "AI Career Agent",
       href: "/agent",
       completed: conversation.messages.some((m) => m.role === "user"),
-      detail: `${conversation.messages.length} thread messages`,
+      detail: `${conversation.messages.length} messages`,
     },
     {
       step: 12,
-      title: "Project Milestone Completed",
+      title: "Project Completed",
       module: "Build & Showcase",
       href: "/build",
-      completed: projects.some(
-        (p) => p.id === "proj_contextguard" && (p.status === "completed" || p.status === "showcased")
-      ) || projects.filter((p) => p.status === "completed" || p.status === "showcased").length >= 2,
-      detail: "Finish final milestone on ContextGuard or new ML build",
+      completed: projects.some((p) => p.status === "completed" || p.status === "showcased"),
+      detail: `${completedProjectsCount} completed build(s)`,
     },
     {
       step: 13,
-      title: "Cross-Module Intelligence Cascade",
+      title: "Cross-Module Cascade",
       module: "Overview",
       href: "/",
       completed:
         progress.intelligenceEvents.some((e) => e.modulesAffected.length >= 4) ||
         aiActions.some((a) => a.status === "executed"),
-      detail: `${progress.intelligenceEvents.length} cascade events logged`,
+      detail: `${progress.intelligenceEvents.length} events logged`,
     },
   ];
 
   const supaCfg = getSupabaseConfig();
   const geminiCfg = getGeminiConfiguration();
+  const lastAi = getLastAIState();
 
   return {
+    accessMode,
     user,
     profile,
     activeGoal,
@@ -723,14 +760,16 @@ export function buildWorkspaceSnapshot(
     opportunities,
     resume,
     jobs,
+    publicJobPortals: PUBLIC_JOB_PORTALS,
     interviewSessions,
     conversation,
     aiActions,
     progress,
     demoJourney,
     runtimeStatus: {
-      persistenceMode: supaCfg.persistenceMode,
-      aiMode: geminiCfg.configured ? "gemini" : "fallback",
+      persistenceMode: accessMode === "live" ? "supabase" : "demo_local",
+      aiMode: lastAi.mode,
+      lastFallbackReason: lastAi.reason,
       supabaseConfigured: supaCfg.configured,
       geminiConfigured: geminiCfg.configured,
     },

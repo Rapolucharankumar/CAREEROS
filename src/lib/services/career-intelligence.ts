@@ -9,8 +9,8 @@ import {
   generate_project_ideas,
   match_opportunities,
 } from "@/lib/ai/gemini-service";
+import { getRequestAccessContext, type RequestAccessContext } from "@/lib/auth/session";
 import { careerOSRepository } from "@/lib/db/repository";
-import { DEFAULT_USER_ID } from "@/lib/db/seed";
 import {
   buildWorkspaceSnapshot,
   computeJobMatch,
@@ -18,18 +18,33 @@ import {
   recomputeIntelligenceInMemory,
 } from "./intelligence-metrics";
 import type {
+  AIEngineMode,
   AIProposedAction,
   CareerOSDatabase,
   CareerOSWorkspaceSnapshot,
   IntelligenceCascadeResult,
   JobApplicationRecord,
+  JobListingRecord,
   OpportunityMatchRecord,
   ProjectRecord,
   ResumeRecord,
 } from "@/lib/types/careeros";
 
-function uid(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+export class UnauthorizedAccessError extends Error {
+  constructor() {
+    super("Authentication or Demo Mode is required");
+    this.name = "UnauthorizedAccessError";
+  }
+}
+
+async function requireSessionContext(): Promise<
+  Extract<RequestAccessContext, { mode: "live" | "demo" }>
+> {
+  const ctx = await getRequestAccessContext();
+  if (ctx.mode === "unauthenticated") {
+    throw new UnauthorizedAccessError();
+  }
+  return ctx;
 }
 
 function awardAchievementIfMissing(
@@ -45,7 +60,7 @@ function awardAchievementIfMissing(
   const exists = db.achievements.some((a) => a.userId === userId && a.badgeCode === badgeCode);
   if (exists) return false;
   db.achievements.push({
-    id: uid("ach"),
+    id: crypto.randomUUID(),
     userId,
     title,
     description,
@@ -61,14 +76,15 @@ function awardAchievementIfMissing(
 async function rebuildResumeInDb(
   db: CareerOSDatabase,
   userId: string,
+  accessMode: "live" | "demo",
   targetRoleOverride?: string
-): Promise<ResumeRecord> {
+): Promise<{ resume: ResumeRecord; engineMode: AIEngineMode; fallbackReason?: string }> {
   const now = new Date().toISOString();
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const snapshot = buildWorkspaceSnapshot(db, userId, accessMode);
   const targetRole = targetRoleOverride || snapshot.activeGoal?.targetRole || "AI Engineer";
   const aiResult = await analyze_resume(snapshot, targetRole);
 
-  const completedOrActiveProjects = snapshot.projects.slice(0, 4).map((p) => ({
+  const projectEntries = snapshot.projects.slice(0, 4).map((p) => ({
     title: p.status === "in_progress" ? `${p.title} (In Progress)` : p.title,
     stack: p.techStack,
     highlights: [
@@ -80,15 +96,17 @@ async function rebuildResumeInDb(
     ],
   }));
 
-  const groupedSkills = snapshot.skills.reduce<Record<string, string[]>>((acc, s) => {
-    const key = s.category;
-    if (!acc[key]) acc[key] = [];
-    acc[key].push(`${s.name} (${s.proficiency}%)`);
-    return acc;
-  }, {});
+  const groupedSkills = snapshot.skills
+    .filter((s) => s.proficiency > 0)
+    .reduce<Record<string, string[]>>((acc, s) => {
+      const key = s.category;
+      if (!acc[key]) acc[key] = [];
+      acc[key].push(`${s.name} (${s.proficiency}%)`);
+      return acc;
+    }, {});
 
   const newResume: ResumeRecord = {
-    id: snapshot.resume?.id ?? uid("res"),
+    id: snapshot.resume?.id ?? crypto.randomUUID(),
     userId,
     versionLabel: `${targetRole} — CareerOS Live Resume`,
     targetRole,
@@ -96,11 +114,11 @@ async function rebuildResumeInDb(
     professionalSummary: aiResult.data.professionalSummary,
     resumeSections: {
       education: {
-        degree: snapshot.profile.degreeProgram,
-        institution: snapshot.profile.institution,
+        degree: snapshot.profile.degreeProgram || "Degree Program",
+        institution: snapshot.profile.institution || "Institution",
         graduationYear: snapshot.profile.graduationYear,
         highlights: [
-          `${snapshot.profile.currentSemester} · ${snapshot.profile.educationLevel}`,
+          `${snapshot.profile.currentSemester || "Current"} · ${snapshot.profile.educationLevel || "Student"}`,
           ...snapshot.profile.certifications.map((c) => `${c.title} (${c.issuer}, ${c.year})`),
         ],
       },
@@ -108,14 +126,14 @@ async function rebuildResumeInDb(
         group,
         items,
       })),
-      projects: completedOrActiveProjects,
+      projects: projectEntries,
       achievements: snapshot.achievements.map((a) => `${a.title}: ${a.description}`),
     },
     atsScore: Math.round(aiResult.data.atsScore),
     analysisFeedback: {
       strengths: aiResult.data.strengths,
       improvements: aiResult.data.improvements,
-      keywordCoveragePct: Math.min(98, Math.round(aiResult.data.atsScore * 0.96)),
+      keywordCoveragePct: Math.min(100, Math.round(aiResult.data.atsScore * 0.96)),
       matchedKeywords: aiResult.data.matchedKeywords,
       missingKeywords: aiResult.data.missingKeywords,
     },
@@ -132,29 +150,37 @@ async function rebuildResumeInDb(
   } else {
     db.resumes.push(newResume);
   }
-  return newResume;
+  return {
+    resume: newResume,
+    engineMode: aiResult.engineMode,
+    fallbackReason: aiResult.fallbackReason,
+  };
 }
 
-export async function getWorkspaceSnapshot(
-  userId: string = DEFAULT_USER_ID
-): Promise<CareerOSWorkspaceSnapshot> {
-  const db = await careerOSRepository.loadDatabase(userId);
-  return buildWorkspaceSnapshot(db, userId);
+export async function getWorkspaceSnapshot(): Promise<CareerOSWorkspaceSnapshot | null> {
+  const ctx = await getRequestAccessContext();
+  if (ctx.mode === "unauthenticated") return null;
+  const db = await careerOSRepository.loadForContext(ctx);
+  return buildWorkspaceSnapshot(db, ctx.userId, ctx.mode);
 }
 
 export async function resetDemoState(
   mode: "active_demo" | "fresh_onboarding"
 ): Promise<IntelligenceCascadeResult> {
-  const db = await careerOSRepository.resetDatabase(mode);
-  const snapshot = buildWorkspaceSnapshot(db, DEFAULT_USER_ID);
+  const ctx = await requireSessionContext();
+  if (ctx.mode !== "demo") {
+    throw new Error("Demo state reset is only available in Demo Mode.");
+  }
+  const db = await careerOSRepository.resetDemoDatabase(mode);
+  const snapshot = buildWorkspaceSnapshot(db, ctx.userId, "demo");
   return {
     message:
       mode === "active_demo"
-        ? "Workspace reset to Alex's active AI Engineer demonstration state."
-        : "Workspace reset to fresh pre-onboarding slate.",
+        ? "Demo Mode reset to Alex sample workspace."
+        : "Demo Mode reset to fresh pre-onboarding slate.",
     cascadeSteps: [
-      `Loaded ${mode === "active_demo" ? "Alex active demonstration" : "pre-onboarding"} seed state`,
-      "Rehydrated all 8 CareerOS modules",
+      `Loaded isolated ${mode} sample state`,
+      "Your real Supabase account remains untouched",
     ],
     snapshot,
   };
@@ -172,13 +198,16 @@ export async function completeOnboarding(input: {
   preferredGoalText: string;
   skillRatings: { slug: string; proficiency: number }[];
 }): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
 
   const profile = db.student_profiles.find((p) => p.userId === userId)!;
-  db.users[0].fullName = input.displayName;
-  db.users[0].updatedAt = now;
+  const userRow = db.users.find((u) => u.id === userId)!;
+  userRow.fullName = input.displayName;
+  userRow.updatedAt = now;
 
   profile.displayName = input.displayName;
   profile.educationLevel = input.educationLevel;
@@ -192,7 +221,6 @@ export async function completeOnboarding(input: {
   profile.onboardingCompleted = true;
   profile.updatedAt = now;
 
-  // Upsert baseline student skills
   for (const rating of input.skillRatings) {
     const skillMeta = db.skills.find((s) => s.slug === rating.slug);
     if (!skillMeta) continue;
@@ -204,7 +232,7 @@ export async function completeOnboarding(input: {
       existing.updatedAt = now;
     } else {
       db.student_skills.push({
-        id: uid("ss"),
+        id: crypto.randomUUID(),
         userId,
         skillId: skillMeta.id,
         proficiency: rating.proficiency,
@@ -237,14 +265,14 @@ export async function completeOnboarding(input: {
     db.career_paths.find((p) => p.slug === assessment.data.recommendedPathSlug) ??
     db.career_paths[0];
 
-  // Archive old goals & activate recommended career goal
   db.career_goals
     .filter((g) => g.userId === userId)
     .forEach((g) => {
       g.status = "paused";
+      g.updatedAt = now;
     });
 
-  const newGoalId = uid("goal");
+  const newGoalId = crypto.randomUUID();
   db.career_goals.push({
     id: newGoalId,
     userId,
@@ -263,15 +291,14 @@ export async function completeOnboarding(input: {
   awardAchievementIfMissing(
     db,
     userId,
-    "VECTOR_LOCK",
-    "Career Vector Calibrated",
-    `Completed CareerOS onboarding and matched ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit).`,
+    "ONBOARDING_CALIBRATED",
+    "Onboarding Calibrated",
+    `Completed profile assessment and matched ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit).`,
     "onboarding",
     "Discover",
     newGoalId
   );
 
-  // Align skills and generate initial roadmap + learning missions + starter project + resume
   recomputeIntelligenceInMemory(
     db,
     userId,
@@ -287,20 +314,25 @@ export async function completeOnboarding(input: {
     .slice(0, 4)
     .map((s) => ({ name: s.name, proficiency: s.proficiency, target: s.targetProficiency }));
 
-  const roadmapAI = await generate_career_roadmap({
-    targetRole: matchedPath.title,
-    horizonDays: 90,
-    topGaps,
-    degreeProgram: input.degreeProgram,
-  });
+  const snapForMissions = buildWorkspaceSnapshot(db, userId, ctx.mode);
+  const [roadmapAI, missionsAI] = await Promise.all([
+    generate_career_roadmap({
+      targetRole: matchedPath.title,
+      horizonDays: 90,
+      topGaps,
+      degreeProgram: input.degreeProgram,
+    }),
+    generate_learning_missions(snapForMissions),
+  ]);
 
   db.career_roadmaps
     .filter((r) => r.userId === userId)
     .forEach((r) => {
       r.status = "archived";
+      r.updatedAt = now;
     });
 
-  const roadmapId = uid("rm");
+  const roadmapId = crypto.randomUUID();
   db.career_roadmaps.push({
     id: roadmapId,
     userId,
@@ -317,7 +349,7 @@ export async function completeOnboarding(input: {
 
   roadmapAI.data.milestones.forEach((ms, idx) => {
     db.roadmap_milestones.push({
-      id: uid("ms"),
+      id: crypto.randomUUID(),
       roadmapId,
       userId,
       phaseDay: ms.phaseDay,
@@ -326,7 +358,7 @@ export async function completeOnboarding(input: {
       description: ms.description,
       skillTargets: ms.skillTargets,
       weeklyTasks: ms.tasks.map((t, tIdx) => ({
-        id: `t_${idx}_${tIdx}_${Date.now()}`,
+        id: `t_${idx}_${tIdx}_${crypto.randomUUID().slice(0, 6)}`,
         title: t.title,
         completed: false,
         moduleLink: t.moduleLink,
@@ -339,13 +371,10 @@ export async function completeOnboarding(input: {
     });
   });
 
-  // Seed learning missions if none
-  const snapBeforeMissions = buildWorkspaceSnapshot(db, userId);
-  const missionsAI = await generate_learning_missions(snapBeforeMissions);
   for (const m of missionsAI.data.missions) {
     const sk = db.skills.find((s) => s.slug === m.skillSlug);
     db.learning_progress.push({
-      id: uid("lp"),
+      id: crypto.randomUUID(),
       userId,
       resourceId: db.learning_resources.find((r) => r.skillId === sk?.id)?.id ?? null,
       skillId: sk?.id ?? null,
@@ -360,72 +389,25 @@ export async function completeOnboarding(input: {
     });
   }
 
-  // Generate starter project if user has no projects yet
-  if (db.projects.filter((p) => p.userId === userId).length === 0) {
-    const projAI = await generate_project_ideas(buildWorkspaceSnapshot(db, userId), {
-      difficulty: "intermediate",
-    });
-    const projId = uid("proj");
-    db.projects.push({
-      id: projId,
-      userId,
-      careerGoalId: newGoalId,
-      title: projAI.data.title,
-      tagline: projAI.data.tagline,
-      description: projAI.data.description,
-      difficulty: projAI.data.difficulty,
-      objectives: projAI.data.objectives,
-      techStack: projAI.data.techStack,
-      milestones: projAI.data.milestones.map((title, idx) => ({
-        id: `pm_${idx}_${Date.now()}`,
-        title,
-        completed: false,
-      })),
-      status: "in_progress",
-      repoUrl: "",
-      demoUrl: "",
-      impactSummary: projAI.data.impactSummary,
-      isFeatured: true,
-      completedAt: null,
-      createdAt: now,
-      updatedAt: now,
-    });
-    for (const slug of projAI.data.targetSkillSlugs) {
-      const sk = db.skills.find((s) => s.slug === slug);
-      if (!sk) continue;
-      db.project_skills.push({
-        id: uid("ps"),
-        projectId: projId,
-        skillId: sk.id,
-        userId,
-        proficiencyBoost: 12,
-        demonstrated: false,
-        createdAt: now,
-      });
-    }
-  }
-
-  await rebuildResumeInDb(db, userId, matchedPath.title);
-
   recomputeIntelligenceInMemory(
     db,
     userId,
-    "Full Ecosystem Initialized",
-    `Onboarding calibrated ${matchedPath.title}, generated 90-day roadmap, learning missions, project blueprint, and resume.`,
-    ["Discover", "My Roadmap", "Learn & Upskill", "Build & Showcase", "Professional Identity", "Opportunities", "Internships & Jobs"]
+    "Ecosystem Calibrated",
+    `Assessed ${matchedPath.title}, generated ${roadmapAI.data.milestones.length} roadmap milestones, and identified ${topGaps.length} priority gaps.`,
+    ["Discover", "My Roadmap", "Learn & Upskill", "Opportunities"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: `Welcome ${input.displayName}! CareerOS matched you to ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit) and initialized all 8 modules.`,
+    message: `Profile calibrated for ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit).`,
     cascadeSteps: [
-      `Profile updated for ${input.displayName} (${input.degreeProgram})`,
-      `Recommended path locked: ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit)`,
-      `Generated ${roadmapAI.data.milestones.length} roadmap milestones across 90 days`,
-      `Identified ${topGaps.length} priority skill gaps & generated learning missions`,
-      "Synthesized initial ATS resume & matched opportunities/internships",
+      `Saved ${input.displayName}'s profile & ${input.skillRatings.length} assessed skills`,
+      `Locked goal: ${matchedPath.title} (${Math.round(assessment.data.fitScore)}% fit)`,
+      `Generated ${roadmapAI.data.milestones.length} roadmap milestones & ${missionsAI.data.missions.length} gap missions`,
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: roadmapAI.engineMode,
+    aiFallbackReason: roadmapAI.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -433,40 +415,46 @@ export async function selectCareerPath(
   careerPathIdOrSlug: string,
   timelineDays: 30 | 60 | 90 = 90
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
   const profile = db.student_profiles.find((p) => p.userId === userId)!;
 
   const path = db.career_paths.find(
     (p) => p.id === careerPathIdOrSlug || p.slug === careerPathIdOrSlug
   );
-  if (!path) {
-    throw new Error("Career path not found");
-  }
+  if (!path) throw new Error("Career path not found");
 
   db.career_goals
     .filter((g) => g.userId === userId)
     .forEach((g) => {
       g.status = "paused";
+      g.updatedAt = now;
     });
 
   const skills = hydrateSkills(db, userId);
   const skillBySlug = new Map(skills.map((s) => [s.slug, s.proficiency]));
-  const avgFit = Math.min(
-    95,
-    Math.max(
-      62,
-      Math.round(
-        path.requiredSkills.reduce(
-          (acc, req) => acc + Math.min(100, ((skillBySlug.get(req.skillSlug) ?? 40) / req.targetProficiency) * 100),
-          0
-        ) / Math.max(1, path.requiredSkills.length)
-      )
-    )
-  );
+  const avgFit =
+    skills.length > 0
+      ? Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(
+              path.requiredSkills.reduce(
+                (acc, req) =>
+                  acc +
+                  Math.min(100, ((skillBySlug.get(req.skillSlug) ?? 0) / req.targetProficiency) * 100),
+                0
+              ) / Math.max(1, path.requiredSkills.length)
+            )
+          )
+        )
+      : 0;
 
-  const goalId = uid("goal");
+  const goalId = crypto.randomUUID();
   db.career_goals.push({
     id: goalId,
     userId,
@@ -474,7 +462,7 @@ export async function selectCareerPath(
     targetRole: path.title,
     targetTimelineDays: timelineDays,
     fitScore: avgFit,
-    suitabilitySummary: `${path.title} selected as active target (${avgFit}% baseline alignment). Roadmap and skill gaps dynamically recalibrated.`,
+    suitabilitySummary: `${path.title} selected as active target (${avgFit}% baseline readiness).`,
     status: "active",
     selectedAt: now,
     createdAt: now,
@@ -488,11 +476,10 @@ export async function selectCareerPath(
     db,
     userId,
     `Career Goal Selected: ${path.title}`,
-    `Recalibrated skill targets for ${path.title}.`,
+    `Aligned skill targets for ${path.title}.`,
     ["Discover"]
   );
 
-  // Generate fresh roadmap for newly selected path
   const updatedSkills = hydrateSkills(db, userId);
   const topGaps = updatedSkills
     .filter((s) => s.gap > 0)
@@ -504,16 +491,17 @@ export async function selectCareerPath(
     targetRole: path.title,
     horizonDays: timelineDays,
     topGaps,
-    degreeProgram: profile.degreeProgram,
+    degreeProgram: profile.degreeProgram || "Computer Science",
   });
 
   db.career_roadmaps
     .filter((r) => r.userId === userId)
     .forEach((r) => {
       r.status = "archived";
+      r.updatedAt = now;
     });
 
-  const roadmapId = uid("rm");
+  const roadmapId = crypto.randomUUID();
   db.career_roadmaps.push({
     id: roadmapId,
     userId,
@@ -530,7 +518,7 @@ export async function selectCareerPath(
 
   roadmapAI.data.milestones.forEach((ms, idx) => {
     db.roadmap_milestones.push({
-      id: uid("ms"),
+      id: crypto.randomUUID(),
       roadmapId,
       userId,
       phaseDay: ms.phaseDay,
@@ -539,7 +527,7 @@ export async function selectCareerPath(
       description: ms.description,
       skillTargets: ms.skillTargets,
       weeklyTasks: ms.tasks.map((t, tIdx) => ({
-        id: `t_${idx}_${tIdx}_${Date.now()}`,
+        id: `t_${idx}_${tIdx}_${crypto.randomUUID().slice(0, 6)}`,
         title: t.title,
         completed: false,
         moduleLink: t.moduleLink,
@@ -552,42 +540,43 @@ export async function selectCareerPath(
     });
   });
 
-  await rebuildResumeInDb(db, userId, path.title);
-
   recomputeIntelligenceInMemory(
     db,
     userId,
     `Career Vector Switched to ${path.title}`,
-    `Updated ${timelineDays}-day roadmap, skill gap benchmarks, resume positioning, and opportunity/job matches.`,
-    ["Discover", "My Roadmap", "Learn & Upskill", "Professional Identity", "Opportunities", "Internships & Jobs"]
+    `Generated ${timelineDays}-day roadmap and recalculated skill gaps and matches.`,
+    ["Discover", "My Roadmap", "Learn & Upskill", "Opportunities", "Internships & Jobs"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: `Target career path locked to ${path.title} with a fresh ${timelineDays}-day roadmap.`,
+    message: `Target career path switched to ${path.title} (${timelineDays}-day plan).`,
     cascadeSteps: [
-      `Active goal set to ${path.title} (${avgFit}% baseline alignment)`,
+      `Active goal locked: ${path.title} (${avgFit}% baseline alignment)`,
       "Recalculated target proficiencies & skill gaps",
-      `Generated ${roadmapAI.data.milestones.length} phased roadmap milestones`,
-      "Recalibrated ATS resume, opportunities, and job matches",
+      `Generated ${roadmapAI.data.milestones.length} roadmap milestones`,
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: roadmapAI.engineMode,
+    aiFallbackReason: roadmapAI.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function regenerateRoadmap(
   horizonDays: 30 | 60 | 90 = 90
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
   const profile = db.student_profiles.find((p) => p.userId === userId)!;
   const activeGoal =
     db.career_goals.find((g) => g.id === profile.activeCareerGoalId) ??
     db.career_goals.find((g) => g.userId === userId && g.status === "active");
 
   if (!activeGoal) {
-    throw new Error("Select a career goal before generating a roadmap");
+    throw new Error("Select a career goal in Discover before generating a roadmap");
   }
 
   const skills = hydrateSkills(db, userId);
@@ -601,16 +590,17 @@ export async function regenerateRoadmap(
     targetRole: activeGoal.targetRole,
     horizonDays,
     topGaps,
-    degreeProgram: profile.degreeProgram,
+    degreeProgram: profile.degreeProgram || "Computer Science",
   });
 
   db.career_roadmaps
     .filter((r) => r.userId === userId)
     .forEach((r) => {
       r.status = "archived";
+      r.updatedAt = now;
     });
 
-  const roadmapId = uid("rm");
+  const roadmapId = crypto.randomUUID();
   db.career_roadmaps.push({
     id: roadmapId,
     userId,
@@ -627,7 +617,7 @@ export async function regenerateRoadmap(
 
   roadmapAI.data.milestones.forEach((ms, idx) => {
     db.roadmap_milestones.push({
-      id: uid("ms"),
+      id: crypto.randomUUID(),
       roadmapId,
       userId,
       phaseDay: ms.phaseDay,
@@ -636,7 +626,7 @@ export async function regenerateRoadmap(
       description: ms.description,
       skillTargets: ms.skillTargets,
       weeklyTasks: ms.tasks.map((t, tIdx) => ({
-        id: `t_${idx}_${tIdx}_${Date.now()}`,
+        id: `t_${idx}_${tIdx}_${crypto.randomUUID().slice(0, 6)}`,
         title: t.title,
         completed: false,
         moduleLink: t.moduleLink,
@@ -653,18 +643,20 @@ export async function regenerateRoadmap(
     db,
     userId,
     `Adapted ${horizonDays}-Day Roadmap`,
-    `Regenerated ${roadmapAI.data.milestones.length} milestones prioritizing ${topGaps[0]?.name ?? activeGoal.targetRole}.`,
+    `Generated ${roadmapAI.data.milestones.length} milestones for ${activeGoal.targetRole}.`,
     ["My Roadmap", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: `Generated adaptive ${horizonDays}-day roadmap for ${activeGoal.targetRole}.`,
+    message: `Generated ${horizonDays}-day roadmap for ${activeGoal.targetRole}.`,
     cascadeSteps: [
-      `Built ${roadmapAI.data.milestones.length} milestones prioritized around top skill gaps`,
-      "Updated active dashboard timeline & next-best-action",
+      `Built ${roadmapAI.data.milestones.length} milestones around top skill gaps`,
+      "Updated active timeline & next-best-action",
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: roadmapAI.engineMode,
+    aiFallbackReason: roadmapAI.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -672,9 +664,12 @@ export async function toggleRoadmapTask(
   milestoneId: string,
   taskId: string
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const milestone = db.roadmap_milestones.find(
     (m) => m.id === milestoneId && m.userId === userId
   );
@@ -687,23 +682,9 @@ export async function toggleRoadmapTask(
   milestone.updatedAt = now;
 
   const allDone = milestone.weeklyTasks.every((t) => t.completed);
-  const boostedNames: string[] = [];
   if (allDone && milestone.status !== "completed") {
     milestone.status = "completed";
     milestone.completedAt = now;
-    for (const targetName of milestone.skillTargets) {
-      const skillMeta = db.skills.find((s) => s.name.toLowerCase() === targetName.toLowerCase());
-      const ss = skillMeta
-        ? db.student_skills.find((x) => x.userId === userId && x.skillId === skillMeta.id)
-        : null;
-      if (ss && skillMeta) {
-        ss.proficiency = Math.min(100, ss.proficiency + 4);
-        ss.evidenceCount += 1;
-        ss.lastVerifiedAt = now;
-        ss.updatedAt = now;
-        boostedNames.push(skillMeta.name);
-      }
-    }
   } else if (!allDone && milestone.status === "completed") {
     milestone.status = "active";
     milestone.completedAt = null;
@@ -714,32 +695,34 @@ export async function toggleRoadmapTask(
     userId,
     allDone ? `Roadmap Milestone Completed: ${milestone.title}` : "Roadmap Task Updated",
     allDone
-      ? `Completed "${milestone.title}"${boostedNames.length > 0 ? ` and boosted ${boostedNames.join(", ")}` : ""}.`
+      ? `Completed "${milestone.title}" and unlocked downstream roadmap milestones.`
       : `Updated task "${task.title}" on roadmap.`,
-    ["My Roadmap", "Learn & Upskill", "Overview"]
+    ["My Roadmap", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: allDone
       ? `Milestone "${milestone.title}" completed!`
       : `Updated task "${task.title}".`,
     cascadeSteps: [
       `Task "${task.title}" marked ${task.completed ? "completed" : "pending"}`,
-      ...(allDone ? ["Milestone completed & next phase milestone unlocked"] : []),
-      ...(boostedNames.length > 0 ? [`Skill proficiencies lifted: ${boostedNames.join(", ")}`] : []),
-      "Recalculated readiness & next-best-action",
+      ...(allDone ? ["Milestone completed & downstream milestone unlocked"] : []),
+      "Recalculated roadmap progress & next-best-action",
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function completeRoadmapMilestone(
   milestoneId: string
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const milestone = db.roadmap_milestones.find(
     (m) => m.id === milestoneId && m.userId === userId
   );
@@ -751,21 +734,6 @@ export async function completeRoadmapMilestone(
   milestone.status = "completed";
   milestone.completedAt = now;
   milestone.updatedAt = now;
-
-  const boosted: string[] = [];
-  for (const targetName of milestone.skillTargets) {
-    const skillMeta = db.skills.find((s) => s.name.toLowerCase() === targetName.toLowerCase());
-    const ss = skillMeta
-      ? db.student_skills.find((x) => x.userId === userId && x.skillId === skillMeta.id)
-      : null;
-    if (ss && skillMeta) {
-      ss.proficiency = Math.min(100, ss.proficiency + 5);
-      ss.evidenceCount += 1;
-      ss.lastVerifiedAt = now;
-      ss.updatedAt = now;
-      boosted.push(skillMeta.name);
-    }
-  }
 
   awardAchievementIfMissing(
     db,
@@ -782,27 +750,28 @@ export async function completeRoadmapMilestone(
     db,
     userId,
     `Roadmap Milestone Completed: ${milestone.title}`,
-    `Completed all tasks in Week ${milestone.weekNumber}, boosted ${boosted.join(", ") || "target skills"}, and unlocked subsequent roadmap phases.`,
-    ["My Roadmap", "Learn & Upskill", "Internships & Jobs", "Overview"]
+    `Completed all tasks in Week ${milestone.weekNumber} and unlocked subsequent roadmap phases.`,
+    ["My Roadmap", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Completed milestone "${milestone.title}" and unlocked the next step.`,
     cascadeSteps: [
       `All weekly tasks marked complete for "${milestone.title}"`,
-      boosted.length > 0 ? `Skill lift (+5): ${boosted.join(", ")}` : "Roadmap alignment updated",
       "Unlocked subsequent roadmap milestones & updated readiness",
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function generateLearningMissionsForGaps(): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const userId = ctx.userId;
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   const aiMissions = await generate_learning_missions(snapshot);
   const added: string[] = [];
@@ -818,7 +787,7 @@ export async function generateLearningMissionsForGaps(): Promise<IntelligenceCas
     if (existsPending) continue;
 
     db.learning_progress.push({
-      id: uid("lp"),
+      id: crypto.randomUUID(),
       userId,
       resourceId: db.learning_resources.find((r) => r.skillId === skillMeta?.id)?.id ?? null,
       skillId: skillMeta?.id ?? null,
@@ -838,31 +807,43 @@ export async function generateLearningMissionsForGaps(): Promise<IntelligenceCas
     db,
     userId,
     "Gap Learning Missions Generated",
-    `Generated ${added.length || aiMissions.data.missions.length} learning missions targeting top skill gaps.`,
+    `Generated ${added.length} learning missions targeting current skill gaps.`,
     ["Learn & Upskill", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Added ${added.length} new gap-targeted learning mission(s).`,
     cascadeSteps: [
-      "Analyzed top skill gaps against target role thresholds",
-      `Created ${added.length} actionable mission(s) in Learn & Upskill`,
+      "Analyzed skill gaps against target role thresholds",
+      `Created ${added.length} mission(s) in Learn & Upskill`,
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: aiMissions.engineMode,
+    aiFallbackReason: aiMissions.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function completeLearningMission(
   missionId: string
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const mission = db.learning_progress.find(
     (lp) => lp.id === missionId && lp.userId === userId
   );
   if (!mission) throw new Error("Learning mission not found");
+  if (mission.status === "completed") {
+    return {
+      message: "Mission already completed.",
+      cascadeSteps: [],
+      snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
+    };
+  }
 
   mission.status = "completed";
   mission.progressPct = 100;
@@ -888,21 +869,6 @@ export async function completeLearningMission(
     }
   }
 
-  // Also sync any matching /learn task on active roadmap
-  const activeRoadmap = db.career_roadmaps.find((r) => r.userId === userId && r.status === "active");
-  if (activeRoadmap) {
-    const matchingTask = db.roadmap_milestones
-      .filter((m) => m.roadmapId === activeRoadmap.id && m.status !== "completed")
-      .flatMap((m) => m.weeklyTasks)
-      .find(
-        (t) =>
-          !t.completed &&
-          t.moduleLink === "/learn" &&
-          t.title.toLowerCase().includes(skillName.split(" ")[0].toLowerCase())
-      );
-    if (matchingTask) matchingTask.completed = true;
-  }
-
   awardAchievementIfMissing(
     db,
     userId,
@@ -918,19 +884,19 @@ export async function completeLearningMission(
     db,
     userId,
     `Learning Mission Completed (${skillName})`,
-    `Completed "${mission.missionTitle}", boosted ${skillName} +8%, and recalculated opportunity & job fits.`,
-    ["Learn & Upskill", "My Roadmap", "Opportunities", "Internships & Jobs", "Overview"]
+    `Completed "${mission.missionTitle}", verified ${skillName} (+8%), and updated opportunity & job matches.`,
+    ["Learn & Upskill", "Opportunities", "Internships & Jobs", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Mission completed! ${skillName} proficiency lifted +8% (+${mission.xpEarned} XP).`,
     cascadeSteps: [
-      `Mission "${mission.missionTitle}" marked completed (+${mission.xpEarned} XP)`,
-      `${skillName} proficiency increased +8% & verified`,
+      `Mission "${mission.missionTitle}" completed (+${mission.xpEarned} XP)`,
+      `${skillName} increased +8% (learning verified)`,
       "Recalculated skill gaps, opportunity matches & job fits",
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -938,13 +904,15 @@ export async function generateAndAddProject(options?: {
   difficulty?: "beginner" | "intermediate" | "advanced";
   focusSkill?: string;
 }): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const userId = ctx.userId;
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   const projectAI = await generate_project_ideas(snapshot, options);
-  const projectId = uid("proj");
+  const projectId = crypto.randomUUID();
 
   const newProject: ProjectRecord = {
     id: projectId,
@@ -957,7 +925,7 @@ export async function generateAndAddProject(options?: {
     objectives: projectAI.data.objectives,
     techStack: projectAI.data.techStack,
     milestones: projectAI.data.milestones.map((title, idx) => ({
-      id: `pm_${idx}_${Date.now()}`,
+      id: `pm_${idx}_${crypto.randomUUID().slice(0, 6)}`,
       title,
       completed: false,
     })),
@@ -978,7 +946,7 @@ export async function generateAndAddProject(options?: {
     const sk = db.skills.find((s) => s.slug === slug);
     if (!sk) continue;
     db.project_skills.push({
-      id: uid("ps"),
+      id: crypto.randomUUID(),
       projectId,
       skillId: sk.id,
       userId,
@@ -992,19 +960,21 @@ export async function generateAndAddProject(options?: {
   recomputeIntelligenceInMemory(
     db,
     userId,
-    `New Project Blueprint: ${newProject.title}`,
-    `Generated ${newProject.difficulty} project targeting ${linkedSkills.join(", ")}.`,
+    `Project Blueprint Created: ${newProject.title}`,
+    `Generated ${newProject.difficulty} project targeting ${linkedSkills.join(", ") || "target role skills"}.`,
     ["Build & Showcase", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: `Generated project blueprint "${newProject.title}" targeting ${linkedSkills.join(", ")}.`,
+    message: `Generated project "${newProject.title}" targeting ${linkedSkills.join(", ") || "your gaps"}.`,
     cascadeSteps: [
-      `Created ${newProject.difficulty} build "${newProject.title}" with ${newProject.milestones.length} milestones`,
-      `Linked skill targets: ${linkedSkills.join(", ")}`,
+      `Created ${newProject.difficulty} project with ${newProject.milestones.length} milestones`,
+      `Linked skills: ${linkedSkills.join(", ") || "Target role stack"}`,
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: projectAI.engineMode,
+    aiFallbackReason: projectAI.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -1012,9 +982,12 @@ export async function toggleProjectMilestone(
   projectId: string,
   milestoneId: string
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const project = db.projects.find((p) => p.id === projectId && p.userId === userId);
   if (!project) throw new Error("Project not found");
 
@@ -1024,19 +997,17 @@ export async function toggleProjectMilestone(
   milestone.completed = !milestone.completed;
   project.updatedAt = now;
 
-  const allCompleted = project.milestones.every((m) => m.completed);
+  const allCompleted = project.milestones.length > 0 && project.milestones.every((m) => m.completed);
   const upgradedSkills: string[] = [];
   const modulesAffected = ["Build & Showcase"];
+  let aiMeta: { engineMode?: AIEngineMode; fallbackReason?: string } = {};
+
+  const linked = db.project_skills.filter((ps) => ps.projectId === project.id);
 
   if (allCompleted) {
     project.status = project.isFeatured ? "showcased" : "completed";
     project.completedAt = now;
-    if (!project.impactSummary.includes("Verified")) {
-      project.impactSummary = `${project.impactSummary} · Verified all ${project.milestones.length} engineering milestones.`;
-    }
 
-    // Upgrade every linked skill in student_skills
-    const linked = db.project_skills.filter((ps) => ps.projectId === project.id);
     for (const ps of linked) {
       if (!ps.demonstrated) {
         ps.demonstrated = true;
@@ -1056,9 +1027,8 @@ export async function toggleProjectMilestone(
         }
       }
     }
-    modulesAffected.push("Learn & Upskill");
+    if (upgradedSkills.length > 0) modulesAffected.push("Learn & Upskill");
 
-    // Sync active roadmap milestones tied to /build
     const activeRoadmap = db.career_roadmaps.find(
       (r) => r.userId === userId && r.status === "active"
     );
@@ -1078,28 +1048,41 @@ export async function toggleProjectMilestone(
           break;
         }
       }
-      activeRoadmap.aiAdaptationNote = `Adapted after ${project.title} shipped: verified skills upgraded and next phase unlocked.`;
+      activeRoadmap.aiAdaptationNote = `Updated after ${project.title} shipped: linked skills verified and roadmap progress advanced.`;
       modulesAffected.push("My Roadmap");
     }
 
-    // Award achievement
     awardAchievementIfMissing(
       db,
       userId,
-      `PROJ_${project.id.toUpperCase()}`,
+      `PROJ_${project.id.replace(/-/g, "").slice(0, 12).toUpperCase()}`,
       `Shipped: ${project.title.split("—")[0].trim()}`,
-      `Completed all milestones for ${project.title} and verified ${upgradedSkills.length} technical skills.`,
+      `Completed all milestones for ${project.title}.`,
       "project",
       "Build & Showcase",
       project.id
     );
 
-    // Sync resume automatically so ATS score & bullets reflect shipped project!
-    await rebuildResumeInDb(db, userId);
+    const rebuilt = await rebuildResumeInDb(db, userId, ctx.mode);
+    aiMeta = { engineMode: rebuilt.engineMode, fallbackReason: rebuilt.fallbackReason };
     modulesAffected.push("Professional Identity", "Opportunities", "Internships & Jobs", "Overview");
   } else {
     project.status = "in_progress";
     project.completedAt = null;
+    // Revert unverified boosts if milestone was unchecked
+    for (const ps of linked) {
+      if (ps.demonstrated) {
+        ps.demonstrated = false;
+        const ss = db.student_skills.find(
+          (x) => x.userId === userId && x.skillId === ps.skillId
+        );
+        if (ss) {
+          ss.proficiency = Math.max(0, ss.proficiency - ps.proficiencyBoost);
+          ss.evidenceCount = Math.max(0, ss.evidenceCount - 1);
+          ss.updatedAt = now;
+        }
+      }
+    }
   }
 
   recomputeIntelligenceInMemory(
@@ -1109,29 +1092,30 @@ export async function toggleProjectMilestone(
       ? `Project Completed: ${project.title}`
       : `Project Milestone Updated: ${project.title}`,
     allCompleted
-      ? `Completed final milestone "${milestone.title}". Demonstrated ${upgradedSkills.join(", ") || "project skills"}, adapted roadmap, refreshed resume, and recalculated job & opportunity matches.`
+      ? `Completed "${milestone.title}". Verified ${upgradedSkills.join(", ") || "project completion"}, updated roadmap & resume, and recalculated matches.`
       : `Updated milestone "${milestone.title}" on ${project.title}.`,
     Array.from(new Set(modulesAffected))
   );
 
-  await careerOSRepository.saveDatabase(db);
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   return {
     message: allCompleted
-      ? `${project.title} completed! Cross-module intelligence updated across skills, roadmap, resume, and matches.`
+      ? `${project.title} completed! Verified linked skills and updated connected modules.`
       : `Milestone "${milestone.title}" updated.`,
     cascadeSteps: allCompleted
       ? [
           `Completed final milestone "${milestone.title}" -> status: ${project.status}`,
           upgradedSkills.length > 0
-            ? `Skills verified & boosted: ${upgradedSkills.join(", ")}`
-            : "Project skills verified",
-          "Recalculated skill gaps & adapted 90-day roadmap",
-          `Updated ATS Resume (score: ${snapshot.resume?.atsScore ?? 0}/100) & recalculated job/opportunity matches`,
-          `Overall readiness score updated to ${snapshot.progress.overallReadinessScore}%`,
+            ? `Linked skills verified: ${upgradedSkills.join(", ")}`
+            : "Project completion recorded",
+          "Updated roadmap progress & ATS resume",
+          `Updated overall readiness to ${snapshot.progress.overallReadinessScore}%`,
         ]
       : [`Milestone "${milestone.title}" marked ${milestone.completed ? "done" : "pending"}`],
+    aiEngineUsed: aiMeta.engineMode,
+    aiFallbackReason: aiMeta.fallbackReason,
     snapshot,
   };
 }
@@ -1140,9 +1124,12 @@ export async function updateProjectDetails(
   projectId: string,
   updates: { status?: ProjectRecord["status"]; repoUrl?: string; demoUrl?: string }
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const project = db.projects.find((p) => p.id === projectId && p.userId === userId);
   if (!project) throw new Error("Project not found");
 
@@ -1165,7 +1152,7 @@ export async function updateProjectDetails(
           ss.lastVerifiedAt = now;
         }
       }
-      await rebuildResumeInDb(db, userId);
+      await rebuildResumeInDb(db, userId, ctx.mode);
     }
   }
   project.updatedAt = now;
@@ -1174,22 +1161,61 @@ export async function updateProjectDetails(
     db,
     userId,
     `Project Updated: ${project.title}`,
-    `Updated project showcase metadata and status (${project.status}).`,
+    `Saved showcase updates (${project.status}).`,
     ["Build & Showcase", "Professional Identity", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Updated ${project.title} (${project.status}).`,
-    cascadeSteps: [`Saved updates to ${project.title}`, "Synchronized portfolio & resume readiness"],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    cascadeSteps: [`Saved updates to ${project.title}`],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
+  };
+}
+
+export async function deleteProject(projectId: string): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
+  const userId = ctx.userId;
+
+  const project = db.projects.find((p) => p.id === projectId && p.userId === userId);
+  if (!project) throw new Error("Project not found");
+
+  // Revert any demonstrated boosts from deleted project
+  for (const ps of db.project_skills.filter((x) => x.projectId === projectId && x.demonstrated)) {
+    const ss = db.student_skills.find((x) => x.userId === userId && x.skillId === ps.skillId);
+    if (ss) {
+      ss.proficiency = Math.max(0, ss.proficiency - ps.proficiencyBoost);
+      ss.evidenceCount = Math.max(0, ss.evidenceCount - 1);
+    }
+  }
+
+  db.projects = db.projects.filter((p) => p.id !== projectId);
+  db.project_skills = db.project_skills.filter((ps) => ps.projectId !== projectId);
+
+  recomputeIntelligenceInMemory(
+    db,
+    userId,
+    `Project Removed: ${project.title}`,
+    `Removed ${project.title} and recalculated portfolio & skill metrics.`,
+    ["Build & Showcase", "Overview"]
+  );
+
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
+  return {
+    message: `Removed project "${project.title}".`,
+    cascadeSteps: [`Deleted "${project.title}"`, "Recalculated skill & portfolio readiness"],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function refreshOpportunities(): Promise<IntelligenceCascadeResult> {
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
+  const userId = ctx.userId;
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   const aiMatches = await match_opportunities(snapshot, db.opportunities);
   const now = new Date().toISOString();
@@ -1205,7 +1231,7 @@ export async function refreshOpportunities(): Promise<IntelligenceCascadeResult>
       existing.updatedAt = now;
     } else {
       db.opportunity_matches.push({
-        id: uid("om"),
+        id: crypto.randomUUID(),
         userId,
         opportunityId: m.opportunityId,
         matchScore: Math.round(m.matchScore),
@@ -1221,15 +1247,17 @@ export async function refreshOpportunities(): Promise<IntelligenceCascadeResult>
     db,
     userId,
     "Opportunities Re-ranked",
-    `Recalculated eligibility & fit scores across ${db.opportunities.length} hackathons, competitions, and workshops.`,
+    `Evaluated fit across ${db.opportunities.length} public programs using your live profile.`,
     ["Opportunities", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: "Re-scored all opportunities against your live skills and portfolio.",
-    cascadeSteps: [`Scored ${db.opportunities.length} opportunities with live profile alignment`],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    message: "Re-evaluated opportunity alignments against your live profile.",
+    cascadeSteps: [`Ranked ${db.opportunities.length} verified public programs`],
+    aiEngineUsed: aiMatches.engineMode,
+    aiFallbackReason: aiMatches.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -1237,9 +1265,12 @@ export async function bookmarkOpportunity(
   opportunityId: string,
   bookmarkStatus: OpportunityMatchRecord["bookmarkStatus"]
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const opp = db.opportunities.find((o) => o.id === opportunityId);
   if (!opp) throw new Error("Opportunity not found");
 
@@ -1247,7 +1278,7 @@ export async function bookmarkOpportunity(
     (m) => m.userId === userId && m.opportunityId === opportunityId
   );
   if (!match) {
-    const snap = buildWorkspaceSnapshot(db, userId);
+    const snap = buildWorkspaceSnapshot(db, userId, ctx.mode);
     const hydratedOpp = snap.opportunities.find((o) => o.id === opportunityId);
     match = hydratedOpp!.match;
     db.opportunity_matches.push(match);
@@ -1259,9 +1290,9 @@ export async function bookmarkOpportunity(
     awardAchievementIfMissing(
       db,
       userId,
-      "OPPORTUNITY_IN_MOTION",
-      "Arena Contender",
-      `Entered / applied to ${opp.title}.`,
+      "OPPORTUNITY_APPLIED",
+      "Opportunity Contender",
+      `Tracked application for ${opp.title}.`,
       "opportunity",
       "Opportunities",
       opp.id
@@ -1276,49 +1307,130 @@ export async function bookmarkOpportunity(
     ["Opportunities", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Opportunity "${opp.title}" marked as ${bookmarkStatus}.`,
-    cascadeSteps: [`Saved status "${bookmarkStatus}" for ${opp.title}`, "Updated opportunity momentum"],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    cascadeSteps: [`Saved status "${bookmarkStatus}" for ${opp.title}`],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function regenerateResume(
   targetRole?: string
 ): Promise<IntelligenceCascadeResult> {
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const resume = await rebuildResumeInDb(db, userId, targetRole);
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
+  const userId = ctx.userId;
+
+  const rebuilt = await rebuildResumeInDb(db, userId, ctx.mode, targetRole);
 
   awardAchievementIfMissing(
     db,
     userId,
-    "IDENTITY_SYNTHESIZED",
-    "Signal-Calibrated Resume",
-    `Generated ATS resume (${resume.atsScore}/100) and LinkedIn positioning for ${resume.targetRole}.`,
+    "RESUME_GENERATED",
+    "Resume Calibrated",
+    `Generated ATS resume (${rebuilt.resume.atsScore}/100) for ${rebuilt.resume.targetRole}.`,
     "identity",
     "Professional Identity",
-    resume.id
+    rebuilt.resume.id
   );
 
   recomputeIntelligenceInMemory(
     db,
     userId,
-    "Resume & Professional Identity Calibrated",
-    `Generated live resume (${resume.atsScore}/100 ATS score) synced with projects and verified skills.`,
+    "Resume & Identity Updated",
+    `Generated resume (${rebuilt.resume.atsScore}/100 ATS score) from live profile and projects.`,
     ["Professional Identity", "Internships & Jobs", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: `Resume calibrated for ${resume.targetRole} (ATS score: ${resume.atsScore}/100).`,
+    message: `Resume calibrated for ${rebuilt.resume.targetRole} (ATS score: ${rebuilt.resume.atsScore}/100).`,
     cascadeSteps: [
-      `Synthesized resume sections from live skills & ${resume.resumeSections.projects.length} projects`,
-      `ATS keyword score computed: ${resume.atsScore}/100`,
-      "Generated LinkedIn headline recommendations & 30s/90s pitches",
+      `Built resume from live skills & ${rebuilt.resume.resumeSections.projects.length} project(s)`,
+      `ATS alignment score: ${rebuilt.resume.atsScore}/100`,
     ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    aiEngineUsed: rebuilt.engineMode,
+    aiFallbackReason: rebuilt.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
+  };
+}
+
+export async function addAndTrackCustomJob(input: {
+  title: string;
+  company: string;
+  listingType: "internship" | "full_time" | "fellowship";
+  location: string;
+  workMode: string;
+  externalUrl?: string;
+  description: string;
+  requiredSkills: string[];
+  status: JobApplicationRecord["status"];
+}): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
+  const now = new Date().toISOString();
+  const userId = ctx.userId;
+
+  const listingId = crypto.randomUUID();
+  const newListing: JobListingRecord = {
+    id: listingId,
+    title: input.title,
+    company: input.company,
+    listingType: input.listingType,
+    location: input.location,
+    workMode: input.workMode,
+    compensationLabel: "External Posting",
+    requiredSkills: input.requiredSkills,
+    preferredSkills: [],
+    eligibilityCriteria: "Verify eligibility on external posting.",
+    description: input.description,
+    sourceType: "demo_listing",
+    postedLabel: "User-Tracked External Posting",
+    externalUrl: input.externalUrl,
+    createdAt: now,
+  };
+  db.job_listings.unshift(newListing);
+
+  const skills = hydrateSkills(db, userId);
+  const completedCount = db.projects.filter(
+    (p) => p.userId === userId && (p.status === "completed" || p.status === "showcased")
+  ).length;
+  const computed = computeJobMatch(skills, completedCount, newListing);
+  const latestResume = db.resumes.find((r) => r.userId === userId);
+
+  db.job_applications.unshift({
+    id: crypto.randomUUID(),
+    userId,
+    jobListingId: listingId,
+    matchScore: computed.matchScore,
+    eligibilityFit: computed.eligibilityFit,
+    missingSkills: computed.missingSkills,
+    status: input.status,
+    notes: input.externalUrl ? `External URL: ${input.externalUrl}` : "",
+    tailoredResumeId: latestResume?.id ?? null,
+    appliedAt: input.status === "applied" ? now : null,
+    updatedAt: now,
+  });
+
+  recomputeIntelligenceInMemory(
+    db,
+    userId,
+    `Tracked Role: ${input.title} @ ${input.company}`,
+    `Added external posting to pipeline (${computed.matchScore}% match, status: ${input.status}).`,
+    ["Internships & Jobs", "Overview"]
+  );
+
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
+  return {
+    message: `Added "${input.title} at ${input.company}" to your application pipeline (${computed.matchScore}% match).`,
+    cascadeSteps: [
+      `Saved ${input.company} posting & calculated ${computed.matchScore}% skill alignment`,
+      `Missing skills highlighted: ${computed.missingSkills.join(", ") || "None"}`,
+    ],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -1327,9 +1439,12 @@ export async function trackJobApplication(
   status: JobApplicationRecord["status"],
   notes?: string
 ): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
+
   const listing = db.job_listings.find((j) => j.id === jobListingId);
   if (!listing) throw new Error("Job listing not found");
 
@@ -1346,7 +1461,7 @@ export async function trackJobApplication(
 
   if (!app) {
     app = {
-      id: uid("app"),
+      id: crypto.randomUUID(),
       userId,
       jobListingId,
       matchScore: computed.matchScore,
@@ -1376,14 +1491,39 @@ export async function trackJobApplication(
     ["Internships & Jobs", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `${listing.title} moved to "${status}" (${computed.matchScore}% match).`,
-    cascadeSteps: [
-      `Application status set to "${status}"`,
-      `Missing skills tracked: ${computed.missingSkills.join(", ") || "None"}`,
-    ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    cascadeSteps: [`Application status set to "${status}"`],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
+  };
+}
+
+export async function deleteJobApplication(
+  jobListingId: string
+): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
+  const userId = ctx.userId;
+
+  db.job_applications = db.job_applications.filter(
+    (a) => !(a.userId === userId && a.jobListingId === jobListingId)
+  );
+
+  recomputeIntelligenceInMemory(
+    db,
+    userId,
+    "Removed Tracked Application",
+    "Removed job application from pipeline.",
+    ["Internships & Jobs", "Overview"]
+  );
+
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
+  return {
+    message: "Removed job application from tracker.",
+    cascadeSteps: ["Removed tracked application"],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
@@ -1391,8 +1531,9 @@ export async function analyzeCustomJobFit(input: {
   jobListingId?: string;
   customText?: string;
 }) {
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const snapshot = buildWorkspaceSnapshot(db, DEFAULT_USER_ID);
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const snapshot = buildWorkspaceSnapshot(db, ctx.userId, ctx.mode);
   const listing = input.jobListingId
     ? db.job_listings.find((j) => j.id === input.jobListingId)
     : undefined;
@@ -1404,10 +1545,12 @@ export async function createInterviewPrepSession(input: {
   jobListingId?: string;
   targetRole?: string;
 }): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const userId = ctx.userId;
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   const listing = input.jobListingId
     ? db.job_listings.find((j) => j.id === input.jobListingId)
@@ -1418,12 +1561,12 @@ export async function createInterviewPrepSession(input: {
 
   const aiQuestions = await generate_interview_questions(snapshot, targetRole);
   db.interview_sessions.unshift({
-    id: uid("iv"),
+    id: crypto.randomUUID(),
     userId,
     jobListingId: listing?.id ?? null,
     targetRole: aiQuestions.data.targetRole,
     questions: aiQuestions.data.questions.map((q, idx) => ({
-      id: `q_${idx}_${Date.now()}`,
+      id: `q_${idx}_${crypto.randomUUID().slice(0, 6)}`,
       ...q,
     })),
     practiceNotes: "",
@@ -1436,34 +1579,37 @@ export async function createInterviewPrepSession(input: {
     db,
     userId,
     `Interview Prep Created: ${targetRole}`,
-    `Generated ${aiQuestions.data.questions.length} tailored interview questions anchored to live projects.`,
+    `Generated ${aiQuestions.data.questions.length} interview questions grounded in your profile.`,
     ["Internships & Jobs", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
     message: `Generated ${aiQuestions.data.questions.length} interview prep questions for ${targetRole}.`,
-    cascadeSteps: [
-      `Created tailored technical, system design, project deep-dive & behavioral questions`,
-      "Updated job readiness momentum",
-    ],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    cascadeSteps: ["Created tailored technical, system design, project & behavioral prep session"],
+    aiEngineUsed: aiQuestions.engineMode,
+    aiFallbackReason: aiQuestions.fallbackReason,
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }
 
 export async function sendAgentMessage(userMessage: string): Promise<{
   snapshot: CareerOSWorkspaceSnapshot;
   proposedActions: AIProposedAction[];
+  engineMode: AIEngineMode;
+  fallbackReason?: string;
 }> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
-  const snapshot = buildWorkspaceSnapshot(db, userId);
+  const userId = ctx.userId;
+  const snapshot = buildWorkspaceSnapshot(db, userId, ctx.mode);
 
   let convo = db.ai_conversations.find((c) => c.userId === userId);
   if (!convo) {
     convo = {
-      id: uid("conv"),
+      id: crypto.randomUUID(),
       userId,
       title: "AI Career Agent Thread",
       messages: [],
@@ -1474,7 +1620,7 @@ export async function sendAgentMessage(userMessage: string): Promise<{
   }
 
   convo.messages.push({
-    id: uid("msg"),
+    id: crypto.randomUUID(),
     role: "user",
     content: userMessage,
     timestamp: now,
@@ -1482,7 +1628,7 @@ export async function sendAgentMessage(userMessage: string): Promise<{
 
   const agentResult = await career_agent(snapshot, userMessage);
   const proposedActions: AIProposedAction[] = agentResult.data.proposedActions.map((act) => {
-    const actionId = uid("act");
+    const actionId = crypto.randomUUID();
     db.ai_actions.push({
       id: actionId,
       userId,
@@ -1506,20 +1652,23 @@ export async function sendAgentMessage(userMessage: string): Promise<{
   });
 
   convo.messages.push({
-    id: uid("msg"),
+    id: crypto.randomUUID(),
     role: "assistant",
     content: agentResult.data.reply,
     timestamp: new Date().toISOString(),
     engineMode: agentResult.engineMode,
+    fallbackReason: agentResult.fallbackReason,
     suggestedActions: proposedActions,
     executedActionIds: [],
   });
   convo.updatedAt = new Date().toISOString();
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
     proposedActions,
+    engineMode: agentResult.engineMode,
+    fallbackReason: agentResult.fallbackReason,
   };
 }
 
@@ -1527,15 +1676,14 @@ export async function executeAgentAction(
   actionId: string,
   directAction?: { actionType: string; payload: Record<string, unknown>; label?: string }
 ): Promise<IntelligenceCascadeResult> {
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const userId = ctx.userId;
   const actionRecord = db.ai_actions.find((a) => a.id === actionId && a.userId === userId);
 
   const actionType = actionRecord?.actionType ?? directAction?.actionType;
   const payload = actionRecord?.payload ?? directAction?.payload ?? {};
-  if (!actionType) {
-    throw new Error("Action not found");
-  }
+  if (!actionType) throw new Error("Action not found");
 
   let result: IntelligenceCascadeResult;
 
@@ -1562,9 +1710,7 @@ export async function executeAgentAction(
         typeof payload.missionId === "string"
           ? payload.missionId
           : db.learning_progress.find((lp) => lp.userId === userId && lp.status !== "completed")?.id;
-      if (!missionId) {
-        throw new Error("No pending learning mission found");
-      }
+      if (!missionId) throw new Error("No pending learning mission found");
       result = await completeLearningMission(missionId);
       break;
     }
@@ -1615,9 +1761,8 @@ export async function executeAgentAction(
     }
     case "track_job_application": {
       const jobListingId =
-        typeof payload.jobListingId === "string"
-          ? payload.jobListingId
-          : db.job_listings[0].id;
+        typeof payload.jobListingId === "string" ? payload.jobListingId : db.job_listings[0]?.id;
+      if (!jobListingId) throw new Error("No tracked job listing found");
       const status =
         payload.status === "applied" ||
         payload.status === "tailoring" ||
@@ -1631,8 +1776,8 @@ export async function executeAgentAction(
       throw new Error(`Unsupported AI action type: ${actionType}`);
   }
 
-  // Record execution back on ai_actions and conversation
-  const latestDb = await careerOSRepository.loadDatabase(userId);
+  const latestDb = await careerOSRepository.loadForContext(ctx);
+  const prevLatestDb = structuredClone(latestDb);
   const now = new Date().toISOString();
   const savedAction = latestDb.ai_actions.find((a) => a.id === actionId);
   if (savedAction) {
@@ -1664,21 +1809,21 @@ export async function executeAgentAction(
       }
     }
     convo.messages.push({
-      id: uid("msg"),
+      id: crypto.randomUUID(),
       role: "assistant",
-      content: `Executed action: **${result.message}**\n\nCross-module updates applied:\n${result.cascadeSteps
+      content: `Executed action: **${result.message}**\n\nUpdates applied:\n${result.cascadeSteps
         .map((s) => `- ${s}`)
         .join("\n")}`,
       timestamp: now,
-      engineMode: "fallback",
+      engineMode: result.aiEngineUsed ?? "gemini",
     });
     convo.updatedAt = now;
   }
 
-  await careerOSRepository.saveDatabase(latestDb);
+  await careerOSRepository.saveForContext(ctx, prevLatestDb, latestDb);
   return {
     ...result,
-    snapshot: buildWorkspaceSnapshot(latestDb, userId),
+    snapshot: buildWorkspaceSnapshot(latestDb, userId, ctx.mode),
   };
 }
 
@@ -1691,35 +1836,38 @@ export async function updateStudentSettings(updates: {
   workMode?: "remote" | "hybrid" | "onsite";
   availability?: string;
 }): Promise<IntelligenceCascadeResult> {
+  const ctx = await requireSessionContext();
+  const db = await careerOSRepository.loadForContext(ctx);
+  const prevDb = structuredClone(db);
   const now = new Date().toISOString();
-  const db = await careerOSRepository.loadDatabase(DEFAULT_USER_ID);
-  const userId = db.users[0].id;
+  const userId = ctx.userId;
   const profile = db.student_profiles.find((p) => p.userId === userId)!;
 
   if (updates.displayName) {
     profile.displayName = updates.displayName;
-    db.users[0].fullName = updates.displayName;
+    const u = db.users.find((x) => x.id === userId);
+    if (u) u.fullName = updates.displayName;
   }
-  if (updates.degreeProgram) profile.degreeProgram = updates.degreeProgram;
-  if (updates.institution) profile.institution = updates.institution;
-  if (updates.graduationYear) profile.graduationYear = updates.graduationYear;
-  if (updates.location) profile.location = updates.location;
+  if (updates.degreeProgram !== undefined) profile.degreeProgram = updates.degreeProgram;
+  if (updates.institution !== undefined) profile.institution = updates.institution;
+  if (updates.graduationYear !== undefined) profile.graduationYear = updates.graduationYear;
+  if (updates.location !== undefined) profile.location = updates.location;
   if (updates.workMode) profile.employmentPreferences.workMode = updates.workMode;
-  if (updates.availability) profile.employmentPreferences.availability = updates.availability;
+  if (updates.availability !== undefined) profile.employmentPreferences.availability = updates.availability;
   profile.updatedAt = now;
 
   recomputeIntelligenceInMemory(
     db,
     userId,
     "Student Profile Updated",
-    `Updated profile & employment preferences for ${profile.displayName}.`,
+    `Updated profile preferences for ${profile.displayName}.`,
     ["Settings", "Professional Identity", "Overview"]
   );
 
-  await careerOSRepository.saveDatabase(db);
+  await careerOSRepository.saveForContext(ctx, prevDb, db);
   return {
-    message: "Profile and preferences saved across CareerOS.",
-    cascadeSteps: ["Updated unified student profile", "Synced preferences across modules"],
-    snapshot: buildWorkspaceSnapshot(db, userId),
+    message: "Profile and preferences saved.",
+    cascadeSteps: ["Updated student profile"],
+    snapshot: buildWorkspaceSnapshot(db, userId, ctx.mode),
   };
 }

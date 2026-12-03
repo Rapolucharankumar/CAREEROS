@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/route-helpers";
+import { apiError, parseJsonBody, requireApiAccess } from "@/lib/api/route-helpers";
 import { completeOnboarding, selectCareerPath } from "@/lib/services/career-intelligence";
 
 const DiscoverActionSchema = z.discriminatedUnion("action", [
@@ -32,19 +32,19 @@ const DiscoverActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(request: Request) {
+  const auth = await requireApiAccess();
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, DiscoverActionSchema);
   if (!parsed.ok) return parsed.response;
 
   try {
     if (parsed.data.action === "onboarding") {
-      const result = await completeOnboarding(parsed.data);
-      return NextResponse.json(result);
+      return NextResponse.json(await completeOnboarding(parsed.data));
     }
-    const result = await selectCareerPath(
-      parsed.data.careerPathIdOrSlug,
-      parsed.data.timelineDays
+    return NextResponse.json(
+      await selectCareerPath(parsed.data.careerPathIdOrSlug, parsed.data.timelineDays)
     );
-    return NextResponse.json(result);
   } catch (err) {
     return apiError(
       500,

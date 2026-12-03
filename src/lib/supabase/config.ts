@@ -15,7 +15,7 @@ export function getSupabaseConfig(): SupabaseEnvConfig {
   const override = process.env.CAREEROS_PERSISTENCE_MODE?.trim().toLowerCase();
 
   const configured = Boolean(url && anonKey);
-  let persistenceMode: PersistenceMode = "local";
+  let persistenceMode: PersistenceMode = "demo_local";
 
   if (override === "supabase" && configured) {
     persistenceMode = "supabase";

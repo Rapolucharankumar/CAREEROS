@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/route-helpers";
+import { apiError, parseJsonBody, requireApiAccess } from "@/lib/api/route-helpers";
 import {
+  deleteProject,
   generateAndAddProject,
   toggleProjectMilestone,
   updateProjectDetails,
@@ -25,9 +26,16 @@ const BuildActionSchema = z.discriminatedUnion("action", [
     repoUrl: z.string().optional(),
     demoUrl: z.string().optional(),
   }),
+  z.object({
+    action: z.literal("delete_project"),
+    projectId: z.string().min(1),
+  }),
 ]);
 
 export async function POST(request: Request) {
+  const auth = await requireApiAccess();
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, BuildActionSchema);
   if (!parsed.ok) return parsed.response;
 
@@ -44,6 +52,9 @@ export async function POST(request: Request) {
       return NextResponse.json(
         await toggleProjectMilestone(parsed.data.projectId, parsed.data.milestoneId)
       );
+    }
+    if (parsed.data.action === "delete_project") {
+      return NextResponse.json(await deleteProject(parsed.data.projectId));
     }
     return NextResponse.json(
       await updateProjectDetails(parsed.data.projectId, {

@@ -26,8 +26,12 @@ export const RoadmapGenerationSchema = z.object({
   milestones: z
     .array(
       z.object({
-        phaseDay: z.union([z.literal(30), z.literal(60), z.literal(90)]),
-        weekNumber: z.number().int().min(1).max(12),
+        phaseDay: z.coerce
+          .number()
+          .transform((n): 30 | 60 | 90 => (n <= 30 ? 30 : n <= 60 ? 60 : 90)),
+        weekNumber: z.coerce
+          .number()
+          .transform((n) => Math.max(1, Math.min(12, Math.round(n)))),
         title: z.string(),
         description: z.string(),
         skillTargets: z.array(z.string()).min(1),
@@ -67,7 +71,9 @@ export const LearningMissionsSchema = z.object({
         skillSlug: z.string(),
         missionTitle: z.string(),
         missionType: z.enum(["daily_mission", "learning_path"]),
-        xpReward: z.number().int().min(40).max(300),
+        xpReward: z.coerce
+          .number()
+          .transform((n) => Math.max(40, Math.min(300, Math.round(n)))),
       })
     )
     .min(1),
@@ -88,7 +94,9 @@ export const ProjectIdeaSchema = z.object({
 export const ResumeAnalysisSchema = z.object({
   headline: z.string(),
   professionalSummary: z.string(),
-  atsScore: z.number().min(0).max(100),
+  atsScore: z.coerce
+    .number()
+    .transform((n) => Math.max(0, Math.min(100, Math.round(n)))),
   strengths: z.array(z.string()).min(1),
   improvements: z.array(z.string()).min(1),
   matchedKeywords: z.array(z.string()),
@@ -124,19 +132,35 @@ export const JobDescriptionAnalysisSchema = z.object({
   tailoringTips: z.array(z.string()).min(2),
 });
 
+const CoercedString = z.union([
+  z.string(),
+  z.array(z.string()).transform((arr) => arr.join(" -> ")),
+]);
+
 export const InterviewQuestionsSchema = z.object({
   targetRole: z.string(),
   questions: z
     .array(
       z.object({
-        category: z.enum(["technical", "system_design", "behavioral", "project_deep_dive"]),
-        question: z.string(),
-        whyAsked: z.string(),
-        idealSignals: z.array(z.string()).min(2),
-        sampleOutline: z.string(),
+        category: z
+          .string()
+          .transform((c): "technical" | "system_design" | "behavioral" | "project_deep_dive" => {
+            const lower = c.toLowerCase();
+            if (lower.includes("system")) return "system_design";
+            if (lower.includes("behav")) return "behavioral";
+            if (lower.includes("proj")) return "project_deep_dive";
+            return "technical";
+          }),
+        question: CoercedString,
+        whyAsked: CoercedString,
+        idealSignals: z.union([
+          z.array(z.string()).min(1),
+          z.string().transform((s) => [s]),
+        ]),
+        sampleOutline: CoercedString,
       })
     )
-    .min(4),
+    .min(1),
 });
 
 export const CareerAgentResponseSchema = z.object({

@@ -1,6 +1,14 @@
-export type PersistenceMode = "local" | "supabase";
+export type PersistenceMode = "supabase" | "demo_local";
 
 export type AIEngineMode = "gemini" | "fallback";
+
+export interface PublicJobPortal {
+  id: string;
+  name: string;
+  url: string;
+  focus: string;
+  description: string;
+}
 
 export interface UserRecord {
   id: string;
@@ -312,6 +320,7 @@ export interface JobListingRecord {
   description: string;
   sourceType: "demo_listing";
   postedLabel: string;
+  externalUrl?: string;
   createdAt: string;
 }
 
@@ -373,6 +382,7 @@ export interface AIChatMessage {
   content: string;
   timestamp: string;
   engineMode?: AIEngineMode;
+  fallbackReason?: string;
   suggestedActions?: AIProposedAction[];
   executedActionIds?: string[];
 }
@@ -512,6 +522,7 @@ export interface DemoJourneyStepStatus {
 }
 
 export interface CareerOSWorkspaceSnapshot {
+  accessMode: "live" | "demo";
   user: UserRecord;
   profile: StudentProfileRecord;
   activeGoal: CareerGoalRecord | null;
@@ -526,6 +537,7 @@ export interface CareerOSWorkspaceSnapshot {
   opportunities: HydratedOpportunity[];
   resume: ResumeRecord | null;
   jobs: HydratedJobListing[];
+  publicJobPortals: PublicJobPortal[];
   interviewSessions: InterviewSessionRecord[];
   conversation: AIConversationRecord;
   aiActions: AIActionRecord[];
@@ -534,6 +546,7 @@ export interface CareerOSWorkspaceSnapshot {
   runtimeStatus: {
     persistenceMode: PersistenceMode;
     aiMode: AIEngineMode;
+    lastFallbackReason?: string;
     supabaseConfigured: boolean;
     geminiConfigured: boolean;
   };
@@ -542,5 +555,7 @@ export interface CareerOSWorkspaceSnapshot {
 export interface IntelligenceCascadeResult {
   message: string;
   cascadeSteps: string[];
+  aiEngineUsed?: AIEngineMode;
+  aiFallbackReason?: string;
   snapshot: CareerOSWorkspaceSnapshot;
 }

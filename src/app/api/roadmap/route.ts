@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/route-helpers";
+import { apiError, parseJsonBody, requireApiAccess } from "@/lib/api/route-helpers";
 import {
   completeRoadmapMilestone,
   regenerateRoadmap,
@@ -24,6 +24,9 @@ const RoadmapActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(request: Request) {
+  const auth = await requireApiAccess();
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, RoadmapActionSchema);
   if (!parsed.ok) return parsed.response;
 

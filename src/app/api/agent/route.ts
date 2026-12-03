@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/route-helpers";
+import { apiError, parseJsonBody, requireApiAccess } from "@/lib/api/route-helpers";
 import { executeAgentAction, sendAgentMessage } from "@/lib/services/career-intelligence";
 
 const AgentActionSchema = z.discriminatedUnion("action", [
@@ -22,6 +22,9 @@ const AgentActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(request: Request) {
+  const auth = await requireApiAccess();
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, AgentActionSchema);
   if (!parsed.ok) return parsed.response;
 

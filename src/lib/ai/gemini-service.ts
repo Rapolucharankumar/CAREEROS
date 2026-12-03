@@ -20,7 +20,7 @@ import type {
   OpportunityRecord,
 } from "@/lib/types/careeros";
 
-const AI_TIMEOUT_MS = 12000;
+const AI_TIMEOUT_MS = 25000;
 
 export function getGeminiConfiguration() {
   const apiKey = process.env.GEMINI_API_KEY?.trim() || null;
@@ -35,6 +35,16 @@ export function getGeminiConfiguration() {
 export interface AIResult<T> {
   data: T;
   engineMode: AIEngineMode;
+  fallbackReason?: string;
+}
+
+let lastRuntimeAIState: { mode: AIEngineMode; reason?: string } = {
+  mode: Boolean(process.env.GEMINI_API_KEY?.trim()) ? "gemini" : "fallback",
+  reason: process.env.GEMINI_API_KEY?.trim() ? undefined : "GEMINI_API_KEY not set",
+};
+
+export function getLastAIState() {
+  return lastRuntimeAIState;
 }
 
 async function runStructuredGemini<T>(
@@ -44,49 +54,73 @@ async function runStructuredGemini<T>(
 ): Promise<AIResult<T>> {
   const { apiKey, model } = getGeminiConfiguration();
   if (!apiKey) {
-    return { data: fallbackFn(), engineMode: "fallback" };
+    lastRuntimeAIState = { mode: "fallback", reason: "GEMINI_API_KEY not configured" };
+    return { data: fallbackFn(), engineMode: "fallback", fallbackReason: "GEMINI_API_KEY not configured" };
   }
 
-  try {
-    const ai = new GoogleGenAI({ apiKey });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), AI_TIMEOUT_MS);
+  // Primary -> fast lite -> 3.5-flash -> final retry of primary after brief pause
+  const sequence = [model, "gemini-3.5-flash-lite", "gemini-3.5-flash", model].filter(
+    (m, i, arr) => i === 0 || m !== arr[i - 1]
+  );
+  const errors: string[] = [];
 
-    const response = await Promise.race([
-      ai.models.generateContent({
-        model,
-        contents: prompt,
-        config: {
-          responseMimeType: "application/json",
-          temperature: 0.35,
-        },
-      }),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Gemini request timeout")), AI_TIMEOUT_MS)
-      ),
-    ]).finally(() => clearTimeout(timer));
-
-    const rawText = response.text?.trim();
-    if (!rawText) {
-      return { data: fallbackFn(), engineMode: "fallback" };
+  for (let idx = 0; idx < sequence.length; idx++) {
+    const targetModel = sequence[idx];
+    if (idx > 0 && targetModel === model) {
+      await new Promise((r) => setTimeout(r, 1200));
     }
+    try {
+      const ai = new GoogleGenAI({ apiKey });
+      const config: Record<string, unknown> = {
+        responseMimeType: "application/json",
+        temperature: 0.3,
+      };
+      if (targetModel.startsWith("gemini-2.5")) {
+        config.thinkingConfig = { thinkingBudget: 0 };
+      }
 
-    const cleaned = rawText
-      .replace(/^```json\s*/i, "")
-      .replace(/^```\s*/i, "")
-      .replace(/```$/i, "")
-      .trim();
+      const response = await Promise.race([
+        ai.models.generateContent({
+          model: targetModel,
+          contents: prompt,
+          config,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`Timeout (${AI_TIMEOUT_MS}ms)`)), AI_TIMEOUT_MS)
+        ),
+      ]);
 
-    const parsedJson = JSON.parse(cleaned);
-    const validated = schema.safeParse(parsedJson);
-    if (!validated.success) {
-      return { data: fallbackFn(), engineMode: "fallback" };
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        errors.push(`${targetModel}: empty response`);
+        continue;
+      }
+
+      const cleaned = rawText
+        .replace(/^```json\s*/i, "")
+        .replace(/^```\s*/i, "")
+        .replace(/```$/i, "")
+        .trim();
+
+      const parsedJson = JSON.parse(cleaned);
+      const validated = schema.safeParse(parsedJson);
+      if (!validated.success) {
+        errors.push(
+          `${targetModel}: schema mismatch (${validated.error.issues[0]?.message ?? "invalid"})`
+        );
+        continue;
+      }
+
+      lastRuntimeAIState = { mode: "gemini" };
+      return { data: validated.data, engineMode: "gemini" };
+    } catch (err) {
+      errors.push(`${targetModel}: ${err instanceof Error ? err.message : "request failed"}`);
     }
-
-    return { data: validated.data, engineMode: "gemini" };
-  } catch {
-    return { data: fallbackFn(), engineMode: "fallback" };
   }
+
+  const reason = errors.join(" | ");
+  lastRuntimeAIState = { mode: "fallback", reason };
+  return { data: fallbackFn(), engineMode: "fallback", fallbackReason: reason };
 }
 
 function summarizeSnapshotForPrompt(snapshot: CareerOSWorkspaceSnapshot): string {
@@ -716,7 +750,7 @@ export async function generate_interview_questions(
     };
   };
 
-  const prompt = `Generate 4 tailored interview preparation questions for role "${targetRole}" grounded in this student's actual projects and skill gaps. Return ONLY JSON: { targetRole, questions: [{ category: "technical"|"system_design"|"behavioral"|"project_deep_dive", question, whyAsked, idealSignals, sampleOutline }] }. Context: ${summarizeSnapshotForPrompt(
+  const prompt = `Generate 4 tailored interview preparation questions for role "${targetRole}" grounded in this student's actual projects and skill gaps. Return ONLY JSON: { "targetRole": string, "questions": [{ "category": "technical"|"system_design"|"behavioral"|"project_deep_dive", "question": string, "whyAsked": string, "idealSignals": string[], "sampleOutline": "concise single string outline" }] }. Context: ${summarizeSnapshotForPrompt(
     snapshot
   )}`;
 
@@ -884,8 +918,9 @@ export async function career_agent(
   };
 
   const prompt = `You are CareerOS AI Career Agent, an intelligent operating system assistant connected to all 8 modules of a student's workspace.
-Use ONLY the factual student context below. Never invent unverified live job vacancies.
-If appropriate, propose 1-3 concrete executable actions that the user can approve with one click.
+Use ONLY the factual student context below. Never invent unverified live job vacancies or fabricate past completions.
+If the student has not completed onboarding yet, guide them to /discover first rather than inventing skills.
+If appropriate, propose 1-3 concrete executable actions using exact IDs from Student Context that the user can approve with one click.
 Available actionTypes and payload shapes:
 - complete_project_milestone: { projectId: string, milestoneId: string }
 - complete_learning_mission: { missionId: string }

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { getRequestAccessContext, type RequestAccessContext } from "@/lib/auth/session";
 
 export function apiError(
   status: number,
@@ -17,6 +18,24 @@ export function apiError(
     },
     { status }
   );
+}
+
+export async function requireApiAccess(): Promise<
+  | { ok: true; ctx: Extract<RequestAccessContext, { mode: "live" | "demo" }> }
+  | { ok: false; response: NextResponse }
+> {
+  const ctx = await getRequestAccessContext();
+  if (ctx.mode === "unauthenticated") {
+    return {
+      ok: false,
+      response: apiError(
+        401,
+        "UNAUTHORIZED",
+        "Sign in with Supabase Auth or explicitly activate Demo Mode to continue."
+      ),
+    };
+  }
+  return { ok: true, ctx };
 }
 
 export async function parseJsonBody<T>(

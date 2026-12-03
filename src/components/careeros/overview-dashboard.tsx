@@ -44,8 +44,18 @@ export function OverviewDashboard() {
     () => false
   );
 
-  const { profile, activeGoal, progress, skills, milestones, learningMissions, projects, opportunities, jobs } =
-    snapshot;
+  const {
+    profile,
+    activeGoal,
+    progress,
+    skills,
+    milestones,
+    learningMissions,
+    projects,
+    opportunities,
+    jobs,
+    publicJobPortals,
+  } = snapshot;
 
   const skillChartData = skills.slice(0, 7).map((s) => ({
     name: s.name.length > 14 ? `${s.name.slice(0, 12)}..` : s.name,
@@ -62,23 +72,23 @@ export function OverviewDashboard() {
 
   return (
     <div className="space-y-6">
-      {/* Onboarding Notice if Fresh State */}
       {!profile.onboardingCompleted ? (
         <SurfacePanel className="border-amber-500/30">
           <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
             <div className="space-y-1">
               <StatusPill tone="amber" label="Onboarding Required" />
               <h2 className="text-lg font-semibold text-slate-50">
-                Calibrate your CareerOS Profile in 60 seconds
+                Calibrate your real CareerOS profile
               </h2>
               <p className="text-sm text-slate-400">
-                Complete your student assessment in Discover to generate a personalized 90-day
-                roadmap, skill gap matrix, and AI project blueprint.
+                Your account starts completely clean. Enter your real education background,
+                interests, and baseline skills in Discover to generate personalized AI roadmaps and
+                skill gap analysis.
               </p>
             </div>
             <Button asChild className="rounded-full bg-blue-600 hover:bg-blue-500 text-white px-5">
               <Link href="/discover">
-                Start Onboarding
+                Complete Onboarding
                 <ArrowUpRight className="ml-1.5 h-4 w-4" />
               </Link>
             </Button>
@@ -86,12 +96,12 @@ export function OverviewDashboard() {
         </SurfacePanel>
       ) : null}
 
-      {/* Top Bento Row: Executive Readiness + Next Best Action + Live Intelligence Trail */}
+      {/* Top Bento Row */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.4, ease: [0.22, 1, 0.36, 1] }}
           className="lg:col-span-8"
         >
           <SurfacePanel className="h-full" innerClassName="h-full flex flex-col justify-between gap-6">
@@ -101,7 +111,11 @@ export function OverviewDashboard() {
                   <StatusPill
                     tone="blue"
                     icon={<Sparkles className="h-3 w-3" />}
-                    label={`${profile.degreeProgram} · ${profile.currentSemester}`}
+                    label={
+                      profile.degreeProgram
+                        ? `${profile.degreeProgram}${profile.currentSemester ? ` · ${profile.currentSemester}` : ""}`
+                        : "Education pending onboarding"
+                    }
                   />
                   {activeGoal ? (
                     <StatusPill
@@ -111,15 +125,14 @@ export function OverviewDashboard() {
                   ) : null}
                 </div>
                 <h1 className="text-2xl font-semibold tracking-tight text-slate-50 sm:text-3xl">
-                  Welcome back, {profile.displayName}
+                  Welcome, {profile.displayName}
                 </h1>
                 <p className="text-sm text-slate-400 max-w-xl leading-relaxed">
                   {activeGoal?.suitabilitySummary ??
-                    "CareerOS connects your skills, roadmap, practical builds, resume, and opportunities into one live intelligence loop."}
+                    "No target career path selected yet. Complete onboarding in Discover to evaluate your profile against real engineering tracks."}
                 </p>
               </div>
 
-              {/* Readiness Gauge Tile */}
               <div className="shrink-0 rounded-2xl border border-blue-500/25 bg-[#080E1D] px-5 py-4 text-center sm:min-w-[164px]">
                 <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-slate-400">
                   Career Readiness
@@ -137,58 +150,55 @@ export function OverviewDashboard() {
               </div>
             </div>
 
-            {/* 5-Axis Readiness Metrics */}
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               <MetricTile
                 label="Skill Coverage"
                 value={`${progress.skillCoveragePct}%`}
-                sublabel={`${skills.filter((s) => s.gap > 0).length} gaps active`}
+                sublabel={skills.length > 0 ? `${skills.filter((s) => s.gap > 0).length} gaps active` : "No skills rated yet"}
                 accent="blue"
                 progress={progress.skillCoveragePct}
               />
               <MetricTile
                 label="Roadmap"
                 value={`${progress.roadmapCompletionPct}%`}
-                sublabel={`${milestones.filter((m) => m.status === "completed").length}/${milestones.length} phases`}
+                sublabel={milestones.length > 0 ? `${milestones.filter((m) => m.status === "completed").length}/${milestones.length} phases` : "No roadmap yet"}
                 accent="violet"
                 progress={progress.roadmapCompletionPct}
               />
               <MetricTile
                 label="Portfolio"
                 value={`${progress.portfolioStrengthPct}%`}
-                sublabel={`${projects.filter((p) => p.status !== "idea").length} builds`}
+                sublabel={projects.length > 0 ? `${projects.length} project(s)` : "No projects yet"}
                 accent="emerald"
                 progress={progress.portfolioStrengthPct}
               />
               <MetricTile
                 label="Identity ATS"
                 value={`${progress.identityStrengthPct}%`}
-                sublabel={snapshot.resume ? "Resume synced" : "Pending"}
+                sublabel={snapshot.resume ? "Resume saved" : "No resume yet"}
                 accent="blue"
                 progress={progress.identityStrengthPct}
               />
               <MetricTile
                 label="Momentum"
                 value={`${progress.opportunityMomentumPct}%`}
-                sublabel={`${snapshot.achievements.length} badges`}
+                sublabel={`${snapshot.achievements.length} badge(s)`}
                 accent="amber"
                 progress={progress.opportunityMomentumPct}
               />
             </div>
 
-            {/* AI Next-Best-Action Spotlight */}
+            {/* AI Next-Best-Action */}
             <div className="rounded-xl border border-violet-500/30 bg-gradient-to-r from-violet-500/10 via-blue-500/10 to-transparent p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div className="space-y-1">
                 <div className="flex items-center gap-2 text-[11px] font-mono uppercase tracking-[0.14em] text-violet-300">
                   <Zap className="h-3.5 w-3.5 text-violet-400" />
-                  AI Next-Best-Action · {progress.nextBestAction.module}
+                  Next-Best-Action · {progress.nextBestAction.module}
                 </div>
                 <div className="text-sm font-semibold text-slate-50">
                   {progress.nextBestAction.title}
                 </div>
-                <p className="text-xs text-slate-300">
-                  {progress.nextBestAction.reason}
-                </p>
+                <p className="text-xs text-slate-300">{progress.nextBestAction.reason}</p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <Button
@@ -221,130 +231,148 @@ export function OverviewDashboard() {
         <motion.div
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+          transition={{ duration: 0.4, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
           className="lg:col-span-4"
         >
           <SurfacePanel className="h-full" innerClassName="h-full flex flex-col justify-between gap-4">
             <div className="flex items-center justify-between">
               <div>
                 <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-blue-400">
-                  Unified Event Stream
+                  Activity Stream
                 </div>
                 <h2 className="text-base font-semibold text-slate-50">
-                  Cross-Module Intelligence
+                  Cross-Module Updates
                 </h2>
               </div>
               <Layers className="h-4 w-4 text-slate-400" />
             </div>
 
-            <div className="space-y-2.5 flex-1 max-h-[340px] overflow-y-auto pr-1">
-              {progress.intelligenceEvents.slice(0, 6).map((evt) => (
-                <div
-                  key={evt.id}
-                  className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 space-y-1.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-slate-100 truncate">
-                      {evt.trigger}
-                    </span>
-                    <span className="font-mono text-[10px] text-slate-500 shrink-0">
-                      {evt.modulesAffected.length} modules
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-slate-400 leading-relaxed">
-                    {evt.summary}
-                  </p>
-                  <div className="flex flex-wrap gap-1 pt-0.5">
-                    {evt.modulesAffected.slice(0, 4).map((mod) => (
-                      <span
-                        key={mod}
-                        className="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-blue-300"
-                      >
-                        {mod}
+            {progress.intelligenceEvents.length > 0 ? (
+              <div className="space-y-2.5 flex-1 max-h-[340px] overflow-y-auto pr-1">
+                {progress.intelligenceEvents.slice(0, 6).map((evt) => (
+                  <div
+                    key={evt.id}
+                    className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 space-y-1.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-slate-100 truncate">
+                        {evt.trigger}
                       </span>
-                    ))}
+                      <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                        {evt.modulesAffected.length} modules
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">{evt.summary}</p>
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {evt.modulesAffected.slice(0, 4).map((mod) => (
+                        <span
+                          key={mod}
+                          className="rounded-md bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-blue-300"
+                        >
+                          {mod}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            ) : (
+              <div className="flex-1 flex items-center justify-center rounded-xl border border-dashed border-white/10 p-6 text-center">
+                <p className="text-xs text-slate-400">
+                  No recorded activity yet. Complete onboarding or execute a module action to log
+                  real cross-module updates.
+                </p>
+              </div>
+            )}
 
             <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-xs text-slate-400">
-              <span>{snapshot.achievements.length} achievements unlocked</span>
+              <span>{snapshot.achievements.length} achievement(s)</span>
               <Link href="/discover" className="text-blue-400 hover:text-blue-300 inline-flex items-center gap-1">
                 <Compass className="h-3.5 w-3.5" />
-                Switch Path
+                Discover Paths
               </Link>
             </div>
           </SurfacePanel>
         </motion.div>
       </div>
 
-      {/* Middle Row: Skill Proficiency Chart + Active Project Live Cascade */}
+      {/* Middle Row: Skill Chart + Active Project */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
         <SurfacePanel className="lg:col-span-7">
           <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between mb-4">
             <div>
               <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-blue-400">
-                Competency Telemetry
+                Skill Telemetry
               </div>
               <h2 className="text-base font-semibold text-slate-50">
-                Skill Proficiency vs. {activeGoal?.targetRole ?? "Target"} Benchmark
+                {activeGoal
+                  ? `Your Skills vs. ${activeGoal.targetRole} Benchmark`
+                  : "Skill Proficiency Overview"}
               </h2>
             </div>
             <Link
               href="/learn"
               className="text-xs text-blue-400 hover:text-blue-300 inline-flex items-center gap-1"
             >
-              Analyze Gaps <ArrowUpRight className="h-3.5 w-3.5" />
+              View Skill Matrix <ArrowUpRight className="h-3.5 w-3.5" />
             </Link>
           </div>
 
-          <div className="h-[260px] w-full">
-            {mounted ? (
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={skillChartData} margin={{ top: 8, right: 12, left: -18, bottom: 8 }}>
-                  <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
-                  <XAxis
-                    dataKey="name"
-                    tick={{ fill: "#94a3b8", fontSize: 11 }}
-                    axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
-                    tickLine={false}
-                  />
-                  <YAxis
-                    domain={[0, 100]}
-                    tick={{ fill: "#94a3b8", fontSize: 11 }}
-                    axisLine={false}
-                    tickLine={false}
-                  />
-                  <RechartsTooltip
-                    contentStyle={{
-                      backgroundColor: "#0B101D",
-                      borderColor: "rgba(255,255,255,0.12)",
-                      borderRadius: "10px",
-                      fontSize: "12px",
-                      color: "#e2e8f0",
-                    }}
-                  />
-                  <Bar dataKey="Current" fill="#3b82f6" radius={[5, 5, 0, 0]} />
-                  <Bar dataKey="Target" fill="rgba(139, 92, 246, 0.35)" radius={[5, 5, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
-            ) : (
-              <div className="h-full w-full rounded-xl bg-white/[0.02] animate-pulse" />
-            )}
-          </div>
+          {skills.length > 0 ? (
+            <div className="h-[260px] w-full">
+              {mounted ? (
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={skillChartData} margin={{ top: 8, right: 12, left: -18, bottom: 8 }}>
+                    <CartesianGrid stroke="rgba(255,255,255,0.06)" vertical={false} />
+                    <XAxis
+                      dataKey="name"
+                      tick={{ fill: "#94a3b8", fontSize: 11 }}
+                      axisLine={{ stroke: "rgba(255,255,255,0.08)" }}
+                      tickLine={false}
+                    />
+                    <YAxis
+                      domain={[0, 100]}
+                      tick={{ fill: "#94a3b8", fontSize: 11 }}
+                      axisLine={false}
+                      tickLine={false}
+                    />
+                    <RechartsTooltip
+                      contentStyle={{
+                        backgroundColor: "#0B101D",
+                        borderColor: "rgba(255,255,255,0.12)",
+                        borderRadius: "10px",
+                        fontSize: "12px",
+                        color: "#e2e8f0",
+                      }}
+                    />
+                    <Bar dataKey="Current" fill="#3b82f6" radius={[5, 5, 0, 0]} />
+                    <Bar dataKey="Target" fill="rgba(139, 92, 246, 0.35)" radius={[5, 5, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              ) : (
+                <div className="h-full w-full rounded-xl bg-white/[0.02] animate-pulse" />
+              )}
+            </div>
+          ) : (
+            <div className="h-[220px] rounded-xl border border-dashed border-white/10 flex flex-col items-center justify-center p-6 text-center space-y-2">
+              <p className="text-xs text-slate-400">
+                No skills assessed yet. Complete onboarding in Discover to populate your skill
+                matrix.
+              </p>
+              <Button asChild size="sm" variant="outline">
+                <Link href="/discover">Assess Skills</Link>
+              </Button>
+            </div>
+          )}
         </SurfacePanel>
 
-        {/* Active Project Interactive Control Card */}
         <SurfacePanel className="lg:col-span-5">
           <div className="flex items-center justify-between mb-4">
             <div>
               <div className="font-mono text-[10px] uppercase tracking-[0.16em] text-emerald-400">
-                Build & Showcase · Live Trigger
+                Build & Showcase
               </div>
-              <h2 className="text-base font-semibold text-slate-50">
-                Active Practical Project
-              </h2>
+              <h2 className="text-base font-semibold text-slate-50">Active Project</h2>
             </div>
             <Link
               href="/build"
@@ -383,9 +411,6 @@ export function OverviewDashboard() {
               </div>
 
               <div className="space-y-2">
-                <div className="text-xs font-medium text-slate-400">
-                  Milestones (Click to verify & cascade across CareerOS)
-                </div>
                 {activeProject.milestones.map((ms) => (
                   <button
                     key={ms.id}
@@ -425,18 +450,20 @@ export function OverviewDashboard() {
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-white/10 p-6 text-center space-y-3">
-              <p className="text-xs text-slate-400">No active project yet.</p>
+              <p className="text-xs text-slate-400">
+                No projects started yet. Generate a practical AI project blueprint targeting your
+                top skill gaps.
+              </p>
               <Button asChild size="sm" variant="outline">
-                <Link href="/build">Generate AI Project</Link>
+                <Link href="/build">Open Build & Showcase</Link>
               </Button>
             </div>
           )}
         </SurfacePanel>
       </div>
 
-      {/* Bottom Row: Upcoming Roadmap + Learning Missions + Opportunities & Jobs */}
+      {/* Bottom Row */}
       <div className="grid grid-cols-1 gap-5 md:grid-cols-3">
-        {/* Upcoming Milestones */}
         <SurfacePanel>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-100">Upcoming Milestones</h2>
@@ -464,12 +491,15 @@ export function OverviewDashboard() {
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-400">All current roadmap milestones complete.</p>
+              <p className="text-xs text-slate-400">
+                {milestones.length === 0
+                  ? "No roadmap generated yet. Select a goal in Discover."
+                  : "All roadmap milestones cleared."}
+              </p>
             )}
           </div>
         </SurfacePanel>
 
-        {/* Learning Momentum */}
         <SurfacePanel>
           <div className="flex items-center justify-between mb-3">
             <h2 className="text-sm font-semibold text-slate-100">Learning Missions</h2>
@@ -478,31 +508,37 @@ export function OverviewDashboard() {
             </Link>
           </div>
           <div className="space-y-2.5">
-            {learningMissions.slice(0, 3).map((lp) => (
-              <div
-                key={lp.id}
-                className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 flex items-start justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-medium text-slate-100 truncate">
-                    {lp.missionTitle}
+            {learningMissions.length > 0 ? (
+              learningMissions.slice(0, 3).map((lp) => (
+                <div
+                  key={lp.id}
+                  className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 flex items-start justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-medium text-slate-100 truncate">
+                      {lp.missionTitle}
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-0.5">{lp.skillName}</div>
                   </div>
-                  <div className="text-[11px] text-slate-400 mt-0.5">{lp.skillName}</div>
+                  <StatusPill
+                    tone={lp.status === "completed" ? "emerald" : "amber"}
+                    icon={<Flame className="h-3 w-3" />}
+                    label={lp.status === "completed" ? "Done" : "Pending"}
+                  />
                 </div>
-                <StatusPill
-                  tone={lp.status === "completed" ? "emerald" : "amber"}
-                  icon={<Flame className="h-3 w-3" />}
-                  label={lp.status === "completed" ? "Done" : "Pending"}
-                />
-              </div>
-            ))}
+              ))
+            ) : (
+              <p className="text-xs text-slate-400">
+                No learning missions yet. Complete onboarding or generate missions in Learn &
+                Upskill.
+              </p>
+            )}
           </div>
         </SurfacePanel>
 
-        {/* Recommended Opportunities & Top Job Match */}
         <SurfacePanel>
           <div className="flex items-center justify-between mb-3">
-            <h2 className="text-sm font-semibold text-slate-100">Matched Arenas & Roles</h2>
+            <h2 className="text-sm font-semibold text-slate-100">Programs & Job Portals</h2>
             <Link href="/opportunities" className="text-xs text-blue-400 hover:text-blue-300">
               Explore
             </Link>
@@ -524,6 +560,7 @@ export function OverviewDashboard() {
                 <div className="text-xs font-medium text-slate-100 mt-1">{topOpp.title}</div>
               </Link>
             ) : null}
+
             {topJob ? (
               <Link
                 href="/jobs"
@@ -531,7 +568,7 @@ export function OverviewDashboard() {
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase text-blue-300">
-                    <Briefcase className="h-3 w-3" /> {topJob.listingType}
+                    <Briefcase className="h-3 w-3" /> Tracked Role
                   </span>
                   <span className="font-mono text-xs font-semibold text-blue-400">
                     {topJob.matchScore}% match
@@ -540,7 +577,25 @@ export function OverviewDashboard() {
                 <div className="text-xs font-medium text-slate-100 mt-1">{topJob.title}</div>
                 <div className="text-[11px] text-slate-400">{topJob.company}</div>
               </Link>
-            ) : null}
+            ) : (
+              <Link
+                href="/jobs"
+                className="block rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 hover:border-blue-500/30 transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-mono uppercase text-blue-300">
+                    <Briefcase className="h-3 w-3" /> {publicJobPortals.length} External Portals
+                  </span>
+                  <ArrowUpRight className="h-3.5 w-3.5 text-slate-400" />
+                </div>
+                <div className="text-xs font-medium text-slate-100 mt-1">
+                  Search & Track Real Roles
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  Analyze real job descriptions against your live skills
+                </div>
+              </Link>
+            )}
           </div>
         </SurfacePanel>
       </div>

@@ -1,8 +1,10 @@
 "use client";
 
 import React, { useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   Database,
+  LogOut,
   RotateCcw,
   Save,
   Settings,
@@ -27,8 +29,9 @@ import {
 } from "@/components/careeros/ui-primitives";
 
 export default function SettingsPage() {
+  const router = useRouter();
   const { snapshot, runAction, isMutating } = useWorkspace();
-  const { profile, runtimeStatus } = snapshot;
+  const { profile, runtimeStatus, accessMode, user } = snapshot;
 
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [degreeProgram, setDegreeProgram] = useState(profile.degreeProgram);
@@ -59,22 +62,40 @@ export default function SettingsPage() {
     );
   };
 
+  const handleSignOutOrExitDemo = async () => {
+    await fetch("/api/auth/signout", { method: "POST" });
+    router.push("/auth");
+    router.refresh();
+  };
+
+  const handleEnterDemo = async () => {
+    await fetch("/api/demo", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "enter" }),
+    });
+    router.push("/");
+    router.refresh();
+  };
+
   return (
     <div className="space-y-6">
       <ModuleHeader
         eyebrow="System · Settings"
-        title="Profile Preferences, Persistence & Demo Controls"
-        description="Manage unified student profile metadata, employment preferences, database persistence telemetry, and demonstration reset modes."
+        title="Account, Persistence & Runtime Telemetry"
+        description="Manage your student profile preferences, inspect live Supabase & Gemini health, and manage session or Demo Mode isolation."
       />
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        {/* Profile & Preferences Form */}
         <SurfacePanel className="lg:col-span-7" innerClassName="space-y-5">
-          <div className="flex items-center gap-2">
-            <Settings className="h-4 w-4 text-blue-400" />
-            <h2 className="text-base font-semibold text-slate-50">
-              Student Identity & Employment Preferences
-            </h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Settings className="h-4 w-4 text-blue-400" />
+              <h2 className="text-base font-semibold text-slate-50">
+                Student Profile & Employment Preferences
+              </h2>
+            </div>
+            <span className="font-mono text-[11px] text-slate-400">{user.email}</span>
           </div>
 
           <form onSubmit={handleSave} className="space-y-4">
@@ -177,87 +198,103 @@ export default function SettingsPage() {
           </form>
         </SurfacePanel>
 
-        {/* Runtime Infrastructure & Demo Reset */}
         <div className="lg:col-span-5 space-y-5">
           <SurfacePanel innerClassName="space-y-4">
             <div className="flex items-center gap-2">
               <Database className="h-4 w-4 text-emerald-400" />
               <h2 className="text-base font-semibold text-slate-50">
-                Runtime Infrastructure Status
+                Verified Runtime Status
               </h2>
             </div>
 
             <div className="space-y-2.5 text-xs">
               <div className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 flex items-center justify-between">
-                <span className="text-slate-300">Database Persistence</span>
+                <span className="text-slate-300">Active Mode</span>
                 <StatusPill
-                  tone={runtimeStatus.persistenceMode === "supabase" ? "emerald" : "blue"}
+                  tone={accessMode === "live" ? "emerald" : "amber"}
                   icon={<ShieldCheck className="h-3 w-3" />}
+                  label={accessMode === "live" ? "Live Authenticated User" : "Isolated Demo Mode"}
+                />
+              </div>
+
+              <div className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 flex items-center justify-between">
+                <span className="text-slate-300">Persistence Layer</span>
+                <StatusPill
+                  tone={runtimeStatus.persistenceMode === "supabase" ? "emerald" : "amber"}
                   label={
                     runtimeStatus.persistenceMode === "supabase"
                       ? "Supabase PostgreSQL + RLS"
-                      : "Persistent Local JSON Store"
+                      : "Isolated Demo JSON Store"
                   }
                 />
               </div>
 
               <div className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 flex items-center justify-between">
-                <span className="text-slate-300">AI Orchestration Engine</span>
+                <span className="text-slate-300">AI Engine State</span>
                 <StatusPill
                   tone={runtimeStatus.aiMode === "gemini" ? "violet" : "amber"}
                   icon={<Sparkles className="h-3 w-3" />}
                   label={
                     runtimeStatus.aiMode === "gemini"
-                      ? "Google Gemini API Active"
-                      : "Deterministic Fallback Active"
+                      ? "Google Gemini API Verified"
+                      : "Fallback Mode Active"
                   }
                 />
               </div>
+              {runtimeStatus.lastFallbackReason ? (
+                <p className="text-[11px] text-amber-300">
+                  Last fallback reason: {runtimeStatus.lastFallbackReason}
+                </p>
+              ) : null}
             </div>
-
-            <p className="text-[11px] text-slate-400 leading-relaxed">
-              Schema migrations live in{" "}
-              <code className="font-mono text-slate-300">
-                supabase/migrations/001_initial_schema.sql
-              </code>{" "}
-              across all 22 normalized entities with Row Level Security policies. Supply{" "}
-              <code className="font-mono text-slate-300">NEXT_PUBLIC_SUPABASE_URL</code>,{" "}
-              <code className="font-mono text-slate-300">NEXT_PUBLIC_SUPABASE_ANON_KEY</code>,{" "}
-              <code className="font-mono text-slate-300">SUPABASE_SERVICE_ROLE_KEY</code>, and{" "}
-              <code className="font-mono text-slate-300">GEMINI_API_KEY</code> in{" "}
-              <code className="font-mono text-slate-300">.env.local</code> to switch to live
-              cloud mode seamlessly.
-            </p>
           </SurfacePanel>
 
-          <SurfacePanel innerClassName="space-y-4">
-            <h2 className="text-base font-semibold text-slate-50">
-              Demonstration State Controls
-            </h2>
-            <p className="text-xs text-slate-400">
-              Switch between Alex&apos;s active mid-journey workspace (ready to demonstrate the
-              final milestone cascade) or a clean pre-onboarding slate.
-            </p>
+          <SurfacePanel innerClassName="space-y-3">
+            <h2 className="text-base font-semibold text-slate-50">Session & Demo Controls</h2>
 
             <div className="flex flex-col gap-2.5">
               <Button
                 variant="outline"
-                disabled={isMutating}
-                onClick={() => runAction("/api/workspace", { mode: "active_demo" })}
+                onClick={handleSignOutOrExitDemo}
                 className="justify-start border-white/10 bg-[#0B1120] hover:bg-white/[0.06] text-xs"
               >
-                <RotateCcw className="mr-2 h-3.5 w-3.5 text-blue-400" />
-                Reset to Alex Active Demo State (B.Tech CS → AI Engineer)
+                <LogOut className="mr-2 h-3.5 w-3.5 text-rose-400" />
+                {accessMode === "demo"
+                  ? "Exit Demo Mode & Return to Sign In"
+                  : "Sign Out of CareerOS"}
               </Button>
-              <Button
-                variant="outline"
-                disabled={isMutating}
-                onClick={() => runAction("/api/workspace", { mode: "fresh_onboarding" })}
-                className="justify-start border-white/10 bg-[#0B1120] hover:bg-white/[0.06] text-xs"
-              >
-                <UserPlus className="mr-2 h-3.5 w-3.5 text-violet-400" />
-                Reset to Fresh Pre-Onboarding Student Slate
-              </Button>
+
+              {accessMode === "demo" ? (
+                <>
+                  <Button
+                    variant="outline"
+                    disabled={isMutating}
+                    onClick={() => runAction("/api/workspace", { mode: "active_demo" })}
+                    className="justify-start border-white/10 bg-[#0B1120] hover:bg-white/[0.06] text-xs"
+                  >
+                    <RotateCcw className="mr-2 h-3.5 w-3.5 text-blue-400" />
+                    Reset Demo Workspace (Alex Sample)
+                  </Button>
+                  <Button
+                    variant="outline"
+                    disabled={isMutating}
+                    onClick={() => runAction("/api/workspace", { mode: "fresh_onboarding" })}
+                    className="justify-start border-white/10 bg-[#0B1120] hover:bg-white/[0.06] text-xs"
+                  >
+                    <UserPlus className="mr-2 h-3.5 w-3.5 text-violet-400" />
+                    Reset Demo to Pre-Onboarding
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={handleEnterDemo}
+                  className="justify-start border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20 text-amber-200 text-xs"
+                >
+                  <Sparkles className="mr-2 h-3.5 w-3.5 text-amber-400" />
+                  Switch to Isolated Demo Mode (Sample Student: Alex)
+                </Button>
+              )}
             </div>
           </SurfacePanel>
         </div>

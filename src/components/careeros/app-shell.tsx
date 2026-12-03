@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { motion } from "framer-motion";
 import {
   LayoutDashboard,
@@ -19,6 +19,8 @@ import {
   Cpu,
   Database,
   Activity,
+  LogOut,
+  AlertTriangle,
 } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { useWorkspace } from "./workspace-provider";
@@ -38,7 +40,13 @@ const NAV_ITEMS = [
   { href: "/settings", label: "Settings", icon: Settings },
 ];
 
-function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarContent({
+  onNavigate,
+  onSignOut,
+}: {
+  onNavigate?: () => void;
+  onSignOut: () => void;
+}) {
   const pathname = usePathname();
   const { snapshot } = useWorkspace();
   const activeProject = snapshot.projects.find((p) => p.status === "in_progress");
@@ -57,7 +65,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
               CAREEROS
             </div>
             <div className="font-mono text-[10px] tracking-[0.14em] text-slate-400">
-              INTELLIGENCE OS v1
+              {snapshot.accessMode === "demo" ? "DEMO SANDBOX" : "LIVE WORKSPACE"}
             </div>
           </div>
         </div>
@@ -73,7 +81,7 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
             if (item.href === "/learn" && openGapsCount > 0) {
               badgeText = `${openGapsCount}`;
             } else if (item.href === "/build" && activeProject) {
-              badgeText = "LIVE";
+              badgeText = "ACTIVE";
             } else if (item.href === "/roadmap" && snapshot.roadmap) {
               badgeText = `${snapshot.roadmap.completionPct}%`;
             }
@@ -135,16 +143,16 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         </nav>
       </div>
 
-      {/* Student Readiness Footer Card */}
-      <div className="p-3 border-t border-white/[0.06]">
+      {/* Student Readiness & Auth Footer Card */}
+      <div className="p-3 border-t border-white/[0.06] space-y-2">
         <div className="rounded-xl border border-white/[0.08] bg-[#0B1120] p-3.5 space-y-2.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <div className="min-w-0">
               <div className="text-xs font-semibold text-slate-100 truncate">
                 {snapshot.profile.displayName}
               </div>
               <div className="text-[11px] text-slate-400 truncate">
-                {snapshot.activeGoal?.targetRole ?? "Goal Unassigned"}
+                {snapshot.activeGoal?.targetRole ?? "Onboarding Pending"}
               </div>
             </div>
             <div className="font-mono text-sm font-semibold text-blue-400 tabular-nums">
@@ -160,37 +168,79 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
           <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
             <span className="inline-flex items-center gap-1">
               <Database className="h-3 w-3 text-slate-500" />
-              {snapshot.runtimeStatus.persistenceMode === "supabase" ? "Supabase" : "Local Store"}
+              {snapshot.accessMode === "live" ? "Supabase RLS" : "Demo Local"}
             </span>
             <span className="inline-flex items-center gap-1">
-              <Activity className="h-3 w-3 text-emerald-400" />
+              <Activity
+                className={cn(
+                  "h-3 w-3",
+                  snapshot.runtimeStatus.aiMode === "gemini"
+                    ? "text-emerald-400"
+                    : "text-amber-400"
+                )}
+              />
               {snapshot.runtimeStatus.aiMode === "gemini" ? "Gemini Live" : "Fallback AI"}
             </span>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={onSignOut}
+          className="w-full flex items-center justify-center gap-2 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3 py-2 text-xs text-slate-300 hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+        >
+          <LogOut className="h-3.5 w-3.5" />
+          <span>{snapshot.accessMode === "demo" ? "Exit Demo Mode" : "Sign Out"}</span>
+        </button>
       </div>
     </div>
   );
 }
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { snapshot, isMutating } = useWorkspace();
+
+  const handleSignOut = async () => {
+    await fetch("/api/auth/signout", { method: "POST" });
+    router.push("/auth");
+    router.refresh();
+  };
 
   return (
     <div className="min-h-[100dvh] flex flex-col lg:flex-row">
       {/* Desktop Rail */}
       <aside className="hidden lg:block lg:w-64 lg:shrink-0 lg:border-r lg:border-white/[0.07] lg:sticky lg:top-0 lg:h-[100dvh]">
-        <SidebarContent />
+        <SidebarContent onSignOut={handleSignOut} />
       </aside>
 
       {/* Main Column */}
       <div className="flex-1 flex flex-col min-w-0">
+        {/* Explicit Demo Mode Isolation Banner */}
+        {snapshot.accessMode === "demo" ? (
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span>
+                <strong>DEMO MODE ACTIVE:</strong> Viewing isolated sample profile (Alex). Not
+                connected to your real student account.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleSignOut}
+              className="rounded-full border border-amber-400/40 bg-amber-500/20 px-3 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/30 cursor-pointer"
+            >
+              Exit Demo & Sign In
+            </button>
+          </div>
+        ) : null}
+
         {/* Sticky Top Command Bar */}
         <header className="sticky top-0 z-30 border-b border-white/[0.07] bg-[#060913]/85 backdrop-blur-xl">
           <div className="flex h-14 items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
             <div className="flex items-center gap-3 min-w-0">
-              {/* Mobile Menu Trigger */}
               <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
                 <SheetTrigger asChild>
                   <button
@@ -206,7 +256,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   className="w-68 p-0 bg-[#070B15] border-r border-white/[0.08]"
                 >
                   <SheetTitle className="sr-only">CareerOS Navigation</SheetTitle>
-                  <SidebarContent onNavigate={() => setMobileOpen(false)} />
+                  <SidebarContent
+                    onNavigate={() => setMobileOpen(false)}
+                    onSignOut={handleSignOut}
+                  />
                 </SheetContent>
               </Sheet>
 
@@ -220,7 +273,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 {isMutating ? (
                   <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-violet-300">
                     <span className="h-1.5 w-1.5 rounded-full bg-violet-400 animate-ping" />
-                    Syncing OS...
+                    Syncing...
                   </span>
                 ) : null}
               </div>

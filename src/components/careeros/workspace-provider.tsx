@@ -2,8 +2,9 @@
 
 import React, { createContext, useCallback, useContext, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { CheckCircle2, Sparkles, X, AlertCircle } from "lucide-react";
+import { CheckCircle2, Sparkles, X, AlertCircle, Cpu } from "lucide-react";
 import type {
+  AIEngineMode,
   CareerOSWorkspaceSnapshot,
   IntelligenceCascadeResult,
 } from "@/lib/types/careeros";
@@ -12,6 +13,8 @@ interface CascadeNotice {
   id: string;
   message: string;
   steps: string[];
+  aiEngineUsed?: AIEngineMode;
+  aiFallbackReason?: string;
 }
 
 interface WorkspaceContextValue {
@@ -28,7 +31,12 @@ interface WorkspaceContextValue {
     method?: "POST" | "PATCH"
   ) => Promise<T | null>;
   setSnapshotDirect: (next: CareerOSWorkspaceSnapshot) => void;
-  recordCascade: (message: string, steps: string[]) => void;
+  recordCascade: (
+    message: string,
+    steps: string[],
+    aiEngineUsed?: AIEngineMode,
+    aiFallbackReason?: string
+  ) => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -48,13 +56,23 @@ export function WorkspaceProvider({
   const clearCascade = useCallback(() => setLastCascade(null), []);
   const clearError = useCallback(() => setErrorMessage(null), []);
 
-  const recordCascade = useCallback((message: string, steps: string[]) => {
-    setLastCascade({
-      id: `${Date.now()}`,
-      message,
-      steps,
-    });
-  }, []);
+  const recordCascade = useCallback(
+    (
+      message: string,
+      steps: string[],
+      aiEngineUsed?: AIEngineMode,
+      aiFallbackReason?: string
+    ) => {
+      setLastCascade({
+        id: `${Date.now()}`,
+        message,
+        steps,
+        aiEngineUsed,
+        aiFallbackReason,
+      });
+    },
+    []
+  );
 
   const refreshSnapshot = useCallback(async () => {
     try {
@@ -89,7 +107,12 @@ export function WorkspaceProvider({
           const result = json as IntelligenceCascadeResult;
           setSnapshot(result.snapshot);
           if (result.message) {
-            recordCascade(result.message, result.cascadeSteps ?? []);
+            recordCascade(
+              result.message,
+              result.cascadeSteps ?? [],
+              result.aiEngineUsed,
+              result.aiFallbackReason
+            );
           }
         }
         return json as T;
@@ -157,7 +180,7 @@ export function WorkspaceProvider({
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2 text-xs font-semibold text-blue-300">
                   <Sparkles className="h-3.5 w-3.5 text-violet-400" />
-                  <span>CareerOS Intelligence Cascade</span>
+                  <span>CareerOS Update</span>
                 </div>
                 <button
                   onClick={clearCascade}
@@ -170,6 +193,22 @@ export function WorkspaceProvider({
               <p className="mt-1.5 text-xs font-medium text-slate-100">
                 {lastCascade.message}
               </p>
+              {lastCascade.aiEngineUsed ? (
+                <div className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono">
+                  <Cpu className="h-3 w-3 text-violet-400" />
+                  <span
+                    className={
+                      lastCascade.aiEngineUsed === "gemini"
+                        ? "text-emerald-300"
+                        : "text-amber-300"
+                    }
+                  >
+                    {lastCascade.aiEngineUsed === "gemini"
+                      ? "AI Engine: Live Google Gemini"
+                      : `AI Fallback Used (${lastCascade.aiFallbackReason ?? "unavailable"})`}
+                  </span>
+                </div>
+              ) : null}
               {lastCascade.steps.length > 0 ? (
                 <ul className="mt-2.5 space-y-1 border-t border-white/[0.08] pt-2">
                   {lastCascade.steps.map((step, i) => (

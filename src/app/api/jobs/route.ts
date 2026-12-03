@@ -1,18 +1,36 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { apiError, parseJsonBody } from "@/lib/api/route-helpers";
+import { apiError, parseJsonBody, requireApiAccess } from "@/lib/api/route-helpers";
 import {
+  addAndTrackCustomJob,
   analyzeCustomJobFit,
   createInterviewPrepSession,
+  deleteJobApplication,
   trackJobApplication,
 } from "@/lib/services/career-intelligence";
 
 const JobsActionSchema = z.discriminatedUnion("action", [
   z.object({
+    action: z.literal("add_custom_job"),
+    title: z.string().min(2).max(120),
+    company: z.string().min(1).max(100),
+    listingType: z.enum(["internship", "full_time", "fellowship"]),
+    location: z.string().min(1).max(80),
+    workMode: z.string().min(1).max(40),
+    externalUrl: z.string().optional(),
+    description: z.string().min(10).max(4000),
+    requiredSkills: z.array(z.string()).default([]),
+    status: z.enum(["saved", "tailoring", "applied", "interviewing", "offer", "archived"]).default("saved"),
+  }),
+  z.object({
     action: z.literal("track_application"),
     jobListingId: z.string().min(1),
     status: z.enum(["saved", "tailoring", "applied", "interviewing", "offer", "archived"]),
     notes: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("delete_application"),
+    jobListingId: z.string().min(1),
   }),
   z.object({
     action: z.literal("analyze_jd"),
@@ -27,10 +45,16 @@ const JobsActionSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function POST(request: Request) {
+  const auth = await requireApiAccess();
+  if (!auth.ok) return auth.response;
+
   const parsed = await parseJsonBody(request, JobsActionSchema);
   if (!parsed.ok) return parsed.response;
 
   try {
+    if (parsed.data.action === "add_custom_job") {
+      return NextResponse.json(await addAndTrackCustomJob(parsed.data));
+    }
     if (parsed.data.action === "track_application") {
       return NextResponse.json(
         await trackJobApplication(
@@ -39,6 +63,9 @@ export async function POST(request: Request) {
           parsed.data.notes
         )
       );
+    }
+    if (parsed.data.action === "delete_application") {
+      return NextResponse.json(await deleteJobApplication(parsed.data.jobListingId));
     }
     if (parsed.data.action === "analyze_jd") {
       return NextResponse.json(

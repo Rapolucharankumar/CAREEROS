@@ -30,13 +30,13 @@ function BootSkeleton() {
       <div className="w-full max-w-md careeros-bezel">
         <div className="careeros-bezel-core p-6 space-y-3">
           <div className="text-xs font-mono uppercase tracking-[0.2em] text-blue-400">
-            CAREEROS // INITIALIZING INTELLIGENCE ENGINE
+            CAREEROS // INITIALIZING WORKSPACE
           </div>
           <div className="h-2 w-full rounded-full bg-white/5 overflow-hidden">
             <div className="h-full w-2/3 bg-gradient-to-r from-blue-500 to-violet-500 animate-pulse rounded-full" />
           </div>
           <p className="text-xs text-slate-400">
-            Loading unified student profile, skill graph, and cross-module state...
+            Verifying session and loading student workspace...
           </p>
         </div>
       </div>
@@ -47,6 +47,11 @@ function BootSkeleton() {
 async function WorkspaceHydrator({ children }: { children: React.ReactNode }) {
   await connection();
   const initialSnapshot = await getWorkspaceSnapshot();
+
+  if (!initialSnapshot) {
+    return <>{children}</>;
+  }
+
   return (
     <WorkspaceProvider initialSnapshot={initialSnapshot}>
       <AppShell>{children}</AppShell>

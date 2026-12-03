@@ -7,7 +7,6 @@ import {
   ExternalLink,
   RefreshCw,
   ShieldCheck,
-  Trophy,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useWorkspace } from "@/components/careeros/workspace-provider";
@@ -17,7 +16,7 @@ import {
   SurfacePanel,
 } from "@/components/careeros/ui-primitives";
 
-const CATEGORIES = ["all", "hackathon", "competition", "workshop", "event", "challenge"] as const;
+const CATEGORIES = ["all", "hackathon", "competition", "challenge", "event"] as const;
 
 export default function OpportunitiesPage() {
   const { snapshot, runAction, isMutating } = useWorkspace();
@@ -32,12 +31,12 @@ export default function OpportunitiesPage() {
     <div className="space-y-6">
       <ModuleHeader
         eyebrow="Module 05 · Opportunities"
-        title="Hackathons, Competitions & Technical Events"
-        description="Opportunities dynamically ranked by your verified skills and career goal. Public programs link to official portals; illustrative events are explicitly marked as Demo Samples."
+        title="Verified Public Hackathons, Competitions & Programs"
+        description="Public technical programs with official portal links, aligned against your real assessed skills. Always verify current cohort dates and eligibility directly on the official organizer portal."
         actions={
           <Button
             size="sm"
-            disabled={isMutating}
+            disabled={isMutating || snapshot.skills.length === 0}
             onClick={() => runAction("/api/opportunities", { action: "refresh" })}
             className="rounded-full bg-blue-600 hover:bg-blue-500 text-white"
           >
@@ -47,7 +46,6 @@ export default function OpportunitiesPage() {
         }
       />
 
-      {/* Category Filter */}
       <div className="flex flex-wrap items-center gap-2">
         {CATEGORIES.map((cat) => (
           <button
@@ -65,7 +63,6 @@ export default function OpportunitiesPage() {
         ))}
       </div>
 
-      {/* Opportunities Grid */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
         {filtered.map((opp) => {
           const isVerified = opp.sourceType === "verified_program";
@@ -110,7 +107,7 @@ export default function OpportunitiesPage() {
 
               <div className="rounded-xl border border-white/[0.06] bg-[#0B1120] p-3 space-y-1.5 text-xs">
                 <div>
-                  <span className="text-slate-400">Why it matches: </span>
+                  <span className="text-slate-400">Skill Alignment: </span>
                   <span className="text-slate-200">{opp.match.matchReason}</span>
                 </div>
                 <div>
@@ -118,8 +115,9 @@ export default function OpportunitiesPage() {
                   <span className="text-slate-200">{opp.eligibility}</span>
                 </div>
                 <div className="flex flex-wrap gap-4 pt-1 text-[11px] text-slate-400">
-                  <span>Deadline: <strong className="text-slate-200">{opp.deadline}</strong></span>
-                  <span>Benefit: <strong className="text-slate-200">{opp.prizeOrBenefit}</strong></span>
+                  <span>
+                    Schedule: <strong className="text-slate-200">{opp.deadline}</strong>
+                  </span>
                 </div>
               </div>
 
@@ -170,7 +168,7 @@ export default function OpportunitiesPage() {
                     }
                   >
                     <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
-                    {opp.match.bookmarkStatus === "applied" ? "Applied / Entered" : "Mark Applied"}
+                    {opp.match.bookmarkStatus === "applied" ? "Tracked Applied" : "Mark Applied"}
                   </Button>
                 </div>
 
@@ -183,11 +181,7 @@ export default function OpportunitiesPage() {
                   >
                     Official Portal <ExternalLink className="h-3.5 w-3.5" />
                   </a>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-500">
-                    <Trophy className="h-3 w-3" /> Demo Simulation Entry
-                  </span>
-                )}
+                ) : null}
               </div>
             </SurfacePanel>
           );

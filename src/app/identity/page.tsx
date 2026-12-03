@@ -81,7 +81,7 @@ export default function IdentityPage() {
             />
             <Button
               size="sm"
-              disabled={isMutating}
+              disabled={isMutating || !profile.onboardingCompleted}
               onClick={() =>
                 runAction("/api/identity", {
                   action: "generate_resume",
@@ -136,7 +136,9 @@ export default function IdentityPage() {
                 </div>
                 <div className="text-blue-300 font-medium">{resume.headline}</div>
                 <div className="text-[11px] text-slate-400">
-                  {profile.degreeProgram} · {profile.institution} · {profile.location}
+                  {[profile.degreeProgram, profile.institution, profile.location]
+                    .filter(Boolean)
+                    .join(" · ") || "Education pending onboarding"}
                 </div>
               </div>
 
